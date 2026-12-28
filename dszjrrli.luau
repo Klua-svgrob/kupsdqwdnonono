@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.8.1 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.8.2 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -6373,6 +6373,7 @@ return function(R)
     function R:clearDrawings()
         self:clearESP()
         if self.fovDrawing then self.fovDrawing:Remove();self.fovDrawing=nil end
+        if self.fovGui then pcall(function() self.fovGui:Destroy() end);self.fovGui=nil;self.fovRing=nil end
         if self.pathDrawings then for _,line in ipairs(self.pathDrawings) do line:Remove() end;self.pathDrawings=nil end
         if self.damageDrawing then self.damageDrawing:Remove();self.damageDrawing=nil end
     end
@@ -6470,9 +6471,17 @@ return function(R)
         local name=drawing(item,"Name","Text",{Size=13,Center=true,Outline=true,Visible=false})
         name.Text=label;name.Color=color;name.Position=Vector2.new(pixel.X,pixel.Y-16);name.Visible=true
         if adornee and adornee.Parent then
+            -- Outline objects live in the hidden GUI container (gethui()/CoreGui)
+            -- instead of CurrentCamera so game scripts enumerating Workspace
+            -- cannot find our folder or Highlights.
+            local hidden=self.hiddenContainer and self.hiddenContainer(self) or camera
             if not self.highlightFolder or not self.highlightFolder.Parent then
-                self.highlightFolder=Instance.new("Folder");self.highlightFolder.Name="Obs832Outlines";self.highlightFolder.Parent=camera
-            elseif self.highlightFolder.Parent~=camera then self.highlightFolder.Parent=camera end
+                self.highlightFolder=Instance.new("Folder");self.highlightFolder.Name="Obs832Outlines"
+                local ok=pcall(function() self.highlightFolder.Parent=hidden end)
+                if not ok then self.highlightFolder.Parent=camera end
+            elseif self.highlightFolder.Parent~=hidden then
+                if not pcall(function() self.highlightFolder.Parent=hidden end) then self.highlightFolder.Parent=camera end
+            end
             if not item.Highlight or not item.Highlight.Parent then
                 item.Highlight=Instance.new("Highlight");item.Highlight.Name="Obs832Outline"
                 item.Highlight.FillTransparency=1;item.Highlight.OutlineTransparency=0
@@ -7068,16 +7077,57 @@ return function(R)
         end
         R.tkTarget=best and {Model=character,Root=root,Point=best,Distance=(best-root.Position).Magnitude} or R.target
     end,{"tk"})
+    local function fovRing()
+        if R.fovRing and R.fovGui and R.fovGui.Parent then return R.fovRing end
+        local hidden=R.hiddenContainer and R.hiddenContainer(R)
+        if not hidden then return nil end
+        local ok,gui,ring=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            screen.Name="Obs832Fov"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=952
+            screen.Archivable=false
+            local circle=Instance.new("Frame")
+            circle.Name="Ring"
+            circle.AnchorPoint=Vector2.new(0.5,0.5)
+            circle.BackgroundTransparency=1
+            circle.BorderSizePixel=0
+            circle.Visible=false
+            circle.Parent=screen
+            local corner=Instance.new("UICorner")
+            corner.CornerRadius=UDim.new(1,0)
+            corner.Parent=circle
+            local stroke=Instance.new("UIStroke")
+            stroke.Color=Color3.fromRGB(160,135,255)
+            stroke.Thickness=1
+            stroke.Transparency=0
+            stroke.Parent=circle
+            screen.Parent=hidden
+            return screen,circle
+        end)
+        if not ok or not gui or not ring then
+            if ok and gui then pcall(function() gui:Destroy() end) end
+            return nil
+        end
+        R.fovGui,R.fovRing=gui,ring
+        return ring
+    end
     R:every("combat/view",0.016,function(dt)
         local camera=S.Workspace.CurrentCamera
         local target=R.target
         if not camera then return end
         local st=R.settings
         if st.showFov and (st.aim or st.silent or st.autoCombat) then
-            R.fovDrawing=R.fovDrawing or R:draw("Circle",{Thickness=1,NumSides=64,Filled=false,Color=Color3.fromRGB(160,135,255)})
-            local mouse=S.Input:GetMouseLocation()
-            R.fovDrawing.Position=mouse;R.fovDrawing.Radius=st.fov;R.fovDrawing.Visible=true
-        elseif R.fovDrawing then R.fovDrawing.Visible=false end
+            local ring=fovRing()
+            if ring then
+                local mouse=S.Input:GetMouseLocation()
+                ring.Position=UDim2.fromOffset(mouse.X,mouse.Y)
+                local diameter=math.max(2,st.fov*2)
+                ring.Size=UDim2.fromOffset(diameter,diameter)
+                ring.Visible=true
+            end
+        elseif R.fovRing then R.fovRing.Visible=false end
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
         local autoWallAim=st.autoWall and R.autoWallTarget and target and R.autoWallTarget.Model==target.Model
         local drivingAim=st.aim or st.autoCombat or st.laser or st.farm or R.activeJob=="farm" or taskFight or autoWallAim
@@ -10808,7 +10858,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.8.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.8.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -10983,6 +11033,17 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             if parent and pcall(function() gui.Parent=parent end) then self.uiContext.bind(gui);return end
         end
         error("无法挂载 Obs 界面")
+    end
+    -- Hidden GUI container for our own ESP outline/FOV objects: gethui() first
+    -- (hidden from game scripts on Potassium), then CoreGui, then PlayerGui.
+    function R:hiddenContainer()
+        if type(gethui)=="function" then
+            local ok,parent=pcall(gethui)
+            if ok and parent then return parent end
+        end
+        local ok,core=pcall(function() return game:GetService("CoreGui") end)
+        if ok and core then return core end
+        return self.Player:FindFirstChildOfClass("PlayerGui")
     end
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
