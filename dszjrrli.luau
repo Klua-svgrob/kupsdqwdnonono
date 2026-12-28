@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.9.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.9.1 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -6408,17 +6408,18 @@ return function(R)
         self.overlays[key]=nil
     end
     function R:clearESP()
+        if not self.espDrawn and next(self.overlays)==nil and not self.highlightFolder then return end
         for key in pairs(self.overlays) do self:removeOverlay(key) end
         for _,slot in ipairs(self.actorSlots) do
-            if slot.Box.Visible then
-                slot.Border.Visible=false;slot.Box.Visible=false;slot.Name.Visible=false;slot.Distance.Visible=false
-                slot.HealthBorder.Visible=false;slot.HealthBackground.Visible=false;slot.Health.Visible=false
-            end
+            if slot.Root.Visible then slot.Root.Visible=false end
         end
-        for _,label in ipairs(self.markerSlots) do if label.Visible then label.Visible=false end end
+        for _,slot in ipairs(self.markerSlots) do
+            if slot.Visible then slot.Visible=false;slot.Label.Visible=false end
+        end
         if self.highlightFolder then pcall(function() self.highlightFolder:Destroy() end);self.highlightFolder=nil end
-        if next(self.actorVisuals)~=nil then self.actorVisuals={} end
-        if next(self.markerVisuals)~=nil then self.markerVisuals={} end
+        for model in pairs(self.actorVisuals) do self.actorVisuals[model]=nil end
+        for key in pairs(self.markerVisuals) do self.markerVisuals[key]=nil end
+        self.espDrawn=false
     end
     function R:clearDrawings()
         self:clearESP()
@@ -6433,37 +6434,47 @@ return function(R)
         local gui=ensureWorldGui()
         if not gui then return nil end
         slot={}
+        -- One moving Root Frame per actor; children use relative UDim2 so only
+        -- Root.Position/Root.Size change per tick (no per-child absolute writes).
+        slot.Root=Instance.new("Frame")
+        slot.Root.Name="Actor";slot.Root.BackgroundTransparency=1;slot.Root.BorderSizePixel=0;slot.Root.ClipsDescendants=false
+        slot.Root.Visible=false;slot.Root.Parent=gui
         slot.Border=Instance.new("Frame")
-        slot.Border.Name="Border";slot.Border.BackgroundTransparency=1;slot.Border.BorderSizePixel=0;slot.Border.Visible=false;slot.Border.Parent=gui
+        slot.Border.Name="Border";slot.Border.BackgroundTransparency=1;slot.Border.BorderSizePixel=0;slot.Border.Visible=true
+        slot.Border.Position=UDim2.fromScale(0,0);slot.Border.Size=UDim2.fromScale(1,1);slot.Border.Parent=slot.Root
         slot.BorderStroke=newStroke(slot.Border,colors.black,3)
         slot.Box=Instance.new("Frame")
-        slot.Box.Name="Box";slot.Box.BackgroundTransparency=1;slot.Box.BorderSizePixel=0;slot.Box.Visible=false;slot.Box.Parent=gui
+        slot.Box.Name="Box";slot.Box.BackgroundTransparency=1;slot.Box.BorderSizePixel=0;slot.Box.Visible=true
+        slot.Box.Position=UDim2.fromScale(0,0);slot.Box.Size=UDim2.fromScale(1,1);slot.Box.Parent=slot.Root
         slot.BoxStroke=newStroke(slot.Box,colors.npc,1)
-        slot.Name=newText(gui,13)
-        slot.Name.AnchorPoint=Vector2.new(0.5,1)
-        slot.Name.Size=UDim2.fromOffset(220,18)
-        slot.Distance=newText(gui,12)
-        slot.Distance.AnchorPoint=Vector2.new(0.5,0)
-        slot.Distance.Size=UDim2.fromOffset(120,16)
+        slot.Name=newText(slot.Root,13)
+        slot.Name.AnchorPoint=Vector2.new(0.5,1);slot.Name.Position=UDim2.new(0.5,0,0,-2);slot.Name.Size=UDim2.fromOffset(220,18);slot.Name.Visible=true
+        slot.Distance=newText(slot.Root,12)
+        slot.Distance.AnchorPoint=Vector2.new(0.5,0);slot.Distance.Position=UDim2.new(0.5,0,1,4);slot.Distance.Size=UDim2.fromOffset(120,16);slot.Distance.Visible=true
         slot.HealthBorder=Instance.new("Frame")
-        slot.HealthBorder.Name="HealthBorder";slot.HealthBorder.BackgroundColor3=colors.black;slot.HealthBorder.BorderSizePixel=0;slot.HealthBorder.Visible=false;slot.HealthBorder.Parent=gui
+        slot.HealthBorder.Name="HealthBorder";slot.HealthBorder.BackgroundColor3=colors.black;slot.HealthBorder.BorderSizePixel=0;slot.HealthBorder.Visible=true
+        slot.HealthBorder.Position=UDim2.new(0,-8,0,-1);slot.HealthBorder.Size=UDim2.new(0,6,1,2);slot.HealthBorder.Parent=slot.Root
         slot.HealthBackground=Instance.new("Frame")
-        slot.HealthBackground.Name="HealthBackground";slot.HealthBackground.BackgroundColor3=colors.rail;slot.HealthBackground.BorderSizePixel=0;slot.HealthBackground.Visible=false;slot.HealthBackground.Parent=gui
+        slot.HealthBackground.Name="HealthBackground";slot.HealthBackground.BackgroundColor3=colors.rail;slot.HealthBackground.BorderSizePixel=0;slot.HealthBackground.Visible=true
+        slot.HealthBackground.Position=UDim2.new(0,-7,0,0);slot.HealthBackground.Size=UDim2.new(0,4,1,0);slot.HealthBackground.Parent=slot.Root
         slot.Health=Instance.new("Frame")
-        slot.Health.Name="Health";slot.Health.BorderSizePixel=0;slot.Health.Visible=false;slot.Health.Parent=gui
+        slot.Health.Name="Health";slot.Health.BorderSizePixel=0;slot.Health.Visible=true;slot.Health.AnchorPoint=Vector2.new(0,1)
+        slot.Health.Position=UDim2.new(0,-7,1,0);slot.Health.Size=UDim2.new(0,4,1,0);slot.Health.Parent=slot.Root
+        slot.BoxColor=colors.npc
         R.actorSlots[index]=slot
         return slot
     end
     local function ensureMarkerSlot(index)
-        local label=R.markerSlots[index]
-        if label then return label end
+        local slot=R.markerSlots[index]
+        if slot then return slot end
         local gui=ensureWorldGui()
         if not gui then return nil end
-        label=newText(gui,13)
+        local label=newText(gui,13)
         label.AnchorPoint=Vector2.new(0.5,0.5)
         label.Size=UDim2.fromOffset(260,18)
-        R.markerSlots[index]=label
-        return label
+        slot={Label=label,Visible=false}
+        R.markerSlots[index]=slot
+        return slot
     end
     function R:actorFrame(entry)
         local root=entry.Root
@@ -6487,6 +6498,16 @@ return function(R)
         if not bounds then return false end
         local slot=ensureActorSlot(slotIndex)
         if not slot then return false end
+        local x,y,w,h=bounds.X,bounds.Y,bounds.Width,bounds.Height
+        if slot.LastX~=x or slot.LastY~=y then
+            slot.LastX,slot.LastY=x,y
+            slot.Root.Position=UDim2.fromOffset(x,y)
+        end
+        if slot.LastW~=w or slot.LastH~=h then
+            slot.LastW,slot.LastH=w,h
+            slot.Root.Size=UDim2.fromOffset(w,h)
+        end
+        if not slot.Root.Visible then slot.Root.Visible=true end
         local boxColor=colors.player
         if entry.NPC then
             -- Native superpowered markers: Power (ability id set by Supe kits /
@@ -6494,21 +6515,19 @@ return function(R)
             local superNPC=entry.Model:GetAttribute("Power")~=nil or entry.Model:GetAttribute("Supe")~=nil
             boxColor=superNPC and colors.supe or colors.npc
         end
-        slot.Border.Position=UDim2.fromOffset(bounds.X,bounds.Y)
-        slot.Border.Size=UDim2.fromOffset(bounds.Width,bounds.Height)
-        slot.Box.Position=slot.Border.Position;slot.Box.Size=slot.Border.Size
-        slot.BoxStroke.Color=boxColor
-        slot.Border.Visible=true;slot.Box.Visible=true
-        slot.Name.Text=entry.Player and entry.Player.DisplayName or entry.Model.Name
-        slot.Name.Position=UDim2.fromOffset(bounds.X+bounds.Width/2,bounds.Y-2);slot.Name.Visible=true
-        slot.Distance.Text=string.format("%d 格",math.floor(distance+0.5))
-        slot.Distance.Position=UDim2.fromOffset(bounds.X+bounds.Width/2,bounds.Y+bounds.Height+4);slot.Distance.Visible=true
+        if slot.BoxColor~=boxColor then slot.BoxColor=boxColor;slot.BoxStroke.Color=boxColor end
+        local nameText=entry.Player and entry.Player.DisplayName or entry.Model.Name
+        if slot.NameText~=nameText then slot.NameText=nameText;slot.Name.Text=nameText end
+        local distanceText=string.format("%d 格",math.floor(distance+0.5))
+        if slot.DistanceText~=distanceText then slot.DistanceText=distanceText;slot.Distance.Text=distanceText end
         local ratio,shade=C.healthBar(entry.Humanoid.Health,entry.Humanoid.MaxHealth)
-        slot.HealthBorder.Position=UDim2.fromOffset(bounds.X-8,bounds.Y-1);slot.HealthBorder.Size=UDim2.fromOffset(6,bounds.Height+2);slot.HealthBorder.Visible=true
-        slot.HealthBackground.Position=UDim2.fromOffset(bounds.X-7,bounds.Y);slot.HealthBackground.Size=UDim2.fromOffset(4,bounds.Height);slot.HealthBackground.Visible=true
-        local height=bounds.Height*ratio
-        slot.Health.Position=UDim2.fromOffset(bounds.X-7,bounds.Y+bounds.Height-height)
-        slot.Health.Size=UDim2.fromOffset(4,height);slot.Health.BackgroundColor3=colors[shade];slot.Health.Visible=height>0
+        if slot.Ratio~=ratio or slot.Shade~=shade then
+            slot.Ratio,slot.Shade=ratio,shade
+            slot.Health.Size=UDim2.new(0,4,ratio,0)
+            slot.Health.BackgroundColor3=colors[shade]
+            slot.Health.Visible=ratio>0
+        end
+        self.espDrawn=true
         return true
     end
     function R:adorn(instance)
@@ -6533,11 +6552,16 @@ return function(R)
         local pixel,visible=camera:WorldToViewportPoint(point)
         if not visible or pixel.Z<=0 then hide(self.overlays[key]);return false end
         local item=overlay(key,"object")
-        local text=ensureMarkerSlot(slotIndex or 1)
-        if not text then return false end
-        text.Text=label;text.TextColor3=color
-        text.Position=UDim2.fromOffset(pixel.X,pixel.Y-16);text.Visible=true
+        local markerSlot=ensureMarkerSlot(slotIndex or 1)
+        if not markerSlot then return false end
+        local text=markerSlot.Label
+        if markerSlot.Text~=label then markerSlot.Text=label;text.Text=label end
+        if markerSlot.Color~=color then markerSlot.Color=color;text.TextColor3=color end
+        local px,py=pixel.X,pixel.Y-16
+        if markerSlot.X~=px or markerSlot.Y~=py then markerSlot.X,markerSlot.Y=px,py;text.Position=UDim2.fromOffset(px,py) end
+        if not markerSlot.Visible then markerSlot.Visible=true;text.Visible=true end
         item.Label=text
+        self.espDrawn=true
         if adornee and adornee.Parent then
             -- Outline objects live in the hidden GUI container (gethui()/CoreGui)
             -- instead of CurrentCamera so game scripts enumerating Workspace
@@ -6575,7 +6599,7 @@ return function(R)
         end
         table.sort(actors,function(a,b) return a.Distance<b.Distance end)
         local count,slotIndex=0,0
-        R.actorVisuals={}
+        for model in pairs(R.actorVisuals) do R.actorVisuals[model]=nil end
         for _,candidate in ipairs(actors) do
             if slotIndex>=80 then break end
             if R:actorMarker(candidate.Entry,candidate.Distance,slotIndex+1) then
@@ -6585,10 +6609,7 @@ return function(R)
         end
         for i=slotIndex+1,#R.actorSlots do
             local slot=R.actorSlots[i]
-            if slot.Box.Visible then
-                slot.Border.Visible=false;slot.Box.Visible=false;slot.Name.Visible=false;slot.Distance.Visible=false
-                slot.HealthBorder.Visible=false;slot.HealthBackground.Visible=false;slot.Health.Visible=false
-            end
+            if slot.Root.Visible then slot.Root.Visible=false end
         end
         local markers,byTarget={},{}
         local function collect(key,instance,point,label,color,priority)
@@ -6632,15 +6653,18 @@ return function(R)
         end
         table.sort(markers,function(a,b) return a.Distance<b.Distance end)
         count=0;local markerIndex=0
-        R.markerVisuals={}
+        for key in pairs(R.markerVisuals) do R.markerVisuals[key]=nil end
         for _,candidate in ipairs(markers) do
             if count>=24 then break end
             if R:marker(candidate.Key,candidate.Point,candidate.Label,candidate.Color,candidate.Adornee,markerIndex+1) then
                 seen[candidate.Key]=true;count+=1;markerIndex+=1
-                R.markerVisuals[candidate.Key]=R.markerSlots[markerIndex]
+                R.markerVisuals[candidate.Key]=R.markerSlots[markerIndex].Label
             end
         end
-        for i=markerIndex+1,#R.markerSlots do R.markerSlots[i].Visible=false end
+        for i=markerIndex+1,#R.markerSlots do
+            local slot=R.markerSlots[i]
+            if slot.Visible then slot.Visible=false;slot.Label.Visible=false end
+        end
         for key in pairs(R.overlays) do if not seen[key] then R:removeOverlay(key) end end
     end,{"esp"})
     local prior=R.onSetting
@@ -7193,6 +7217,7 @@ return function(R)
             return nil
         end
         R.fovGui,R.fovRing=gui,ring
+        R.fovLastX,R.fovLastY,R.fovLastD=nil,nil,nil
         return ring
     end
     R:every("combat/view",0.016,function(dt)
@@ -7204,12 +7229,18 @@ return function(R)
             local ring=fovRing()
             if ring then
                 local mouse=S.Input:GetMouseLocation()
-                ring.Position=UDim2.fromOffset(mouse.X,mouse.Y)
                 local diameter=math.max(2,st.fov*2)
-                ring.Size=UDim2.fromOffset(diameter,diameter)
-                ring.Visible=true
+                if R.fovLastX~=mouse.X or R.fovLastY~=mouse.Y then
+                    R.fovLastX,R.fovLastY=mouse.X,mouse.Y
+                    ring.Position=UDim2.fromOffset(mouse.X,mouse.Y)
+                end
+                if R.fovLastD~=diameter then
+                    R.fovLastD=diameter
+                    ring.Size=UDim2.fromOffset(diameter,diameter)
+                end
+                if not ring.Visible then ring.Visible=true end
             end
-        elseif R.fovRing then R.fovRing.Visible=false end
+        elseif R.fovRing and R.fovRing.Visible then R.fovRing.Visible=false end
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
         local autoWallAim=st.autoWall and R.autoWallTarget and target and R.autoWallTarget.Model==target.Model
         local drivingAim=st.aim or st.autoCombat or st.laser or st.farm or R.activeJob=="farm" or taskFight or autoWallAim
@@ -11055,7 +11086,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.9.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.9.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
