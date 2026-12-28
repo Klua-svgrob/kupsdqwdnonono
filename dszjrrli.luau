@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.8.2 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.9.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -6232,7 +6232,7 @@ return function(R)
     R.connections[#R.connections+1]=added
     local tagged=S.Collection:GetInstanceAddedSignal("PowerBox"):Connect(queue)
     local untagged=S.Collection:GetInstanceRemovedSignal("PowerBox"):Connect(function(instance)
-        -- Table-only event handling; all Drawing/Highlight work remains in
+        -- Table-only event handling; all GUI/Highlight work remains in
         -- the normal ESP loop and its owned execution context.
         if R.espSites[instance] and R.espSites[instance].Kind=="powerbox" then R.espSites[instance]=nil end
     end)
@@ -6352,49 +6352,118 @@ return function(R)
         -- can stay behind. Follow an actual payload part while it descends.
         return model,part.Position,data.Kind=="serum" and "血清空投" or "空投"
     end
-    function R:draw(kind,properties)
-        assert(Drawing and type(Drawing.new)=="function","执行器缺少 Drawing，透视不可用")
-        local object=Drawing.new(kind)
-        local ok,message=pcall(function() for key,value in pairs(properties) do object[key]=value end end)
-        if not ok then pcall(function() object:Remove() end);error(message,0) end
-        return object
-    end
-    function R:removeOverlay(key)
-        local item=self.overlays[key]
-        if not item then return end
-        for _,drawing in pairs(item.Drawings) do pcall(function() drawing:Remove() end) end
-        if item.Highlight then pcall(function() item.Highlight:Destroy() end) end
-        self.overlays[key]=nil
-    end
-    function R:clearESP()
-        for key in pairs(self.overlays) do self:removeOverlay(key) end
-        if self.highlightFolder then pcall(function() self.highlightFolder:Destroy() end);self.highlightFolder=nil end
-    end
-    function R:clearDrawings()
-        self:clearESP()
-        if self.fovDrawing then self.fovDrawing:Remove();self.fovDrawing=nil end
-        if self.fovGui then pcall(function() self.fovGui:Destroy() end);self.fovGui=nil;self.fovRing=nil end
-        if self.pathDrawings then for _,line in ipairs(self.pathDrawings) do line:Remove() end;self.pathDrawings=nil end
-        if self.damageDrawing then self.damageDrawing:Remove();self.damageDrawing=nil end
-    end
     local colors={black=Color3.fromRGB(0,0,0),rail=Color3.fromRGB(35,35,40),white=Color3.fromRGB(245,245,245),
         green=Color3.fromRGB(65,225,95),yellow=Color3.fromRGB(255,210,55),red=Color3.fromRGB(245,65,65),
         player=Color3.fromRGB(125,205,255),npc=Color3.fromRGB(255,195,85),supe=Color3.fromRGB(65,225,95),loot=Color3.fromRGB(120,230,140),vehicle=Color3.fromRGB(95,210,240),task=Color3.fromRGB(200,160,255),
         airdrop=Color3.fromRGB(255,155,75),powerbox=Color3.fromRGB(255,225,90)}
+    R.actorSlots,R.markerSlots,R.actorVisuals,R.markerVisuals={},{},{},{}
+    local function ensureWorldGui()
+        if R.worldGui and R.worldGui.Parent then return R.worldGui end
+        local hidden=R.hiddenContainer and R.hiddenContainer(R)
+        if not hidden then return nil end
+        local ok,gui=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            screen.Name="Obs832Esp"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=950
+            screen.Archivable=false
+            screen.Parent=hidden
+            return screen
+        end)
+        if not ok or not gui then
+            if ok and gui then pcall(function() gui:Destroy() end) end
+            return nil
+        end
+        R.worldGui=gui
+        return gui
+    end
+    local function newStroke(parent,color,thickness)
+        local stroke=Instance.new("UIStroke")
+        stroke.Color=color;stroke.Thickness=thickness;stroke.Transparency=0
+        stroke.Parent=parent
+        return stroke
+    end
+    local function newText(parent,textSize)
+        local label=Instance.new("TextLabel")
+        label.BackgroundTransparency=1;label.BorderSizePixel=0;label.Text=""
+        label.TextSize=textSize;label.TextColor3=colors.white;label.TextStrokeTransparency=0;label.TextStrokeColor3=colors.black
+        label.Font=Enum.Font.GothamBold;label.Visible=false;label.Parent=parent
+        return label
+    end
     local function hide(item)
         if not item then return end
-        for _,drawing in pairs(item.Drawings) do drawing.Visible=false end
         if item.Highlight then item.Highlight.Enabled=false end
     end
     local function overlay(key,kind)
         local item=R.overlays[key]
         if item and item.Kind~=kind then R:removeOverlay(key);item=nil end
-        if not item then item={Kind=kind,Drawings={}};R.overlays[key]=item end
+        if not item then item={Kind=kind};R.overlays[key]=item end
         return item
     end
-    local function drawing(item,key,kind,properties)
-        if not item.Drawings[key] then item.Drawings[key]=R:draw(kind,properties) end
-        return item.Drawings[key]
+    function R:removeOverlay(key)
+        local item=self.overlays[key]
+        if not item then return end
+        if item.Highlight then pcall(function() item.Highlight:Destroy() end) end
+        self.overlays[key]=nil
+    end
+    function R:clearESP()
+        for key in pairs(self.overlays) do self:removeOverlay(key) end
+        for _,slot in ipairs(self.actorSlots) do
+            if slot.Box.Visible then
+                slot.Border.Visible=false;slot.Box.Visible=false;slot.Name.Visible=false;slot.Distance.Visible=false
+                slot.HealthBorder.Visible=false;slot.HealthBackground.Visible=false;slot.Health.Visible=false
+            end
+        end
+        for _,label in ipairs(self.markerSlots) do if label.Visible then label.Visible=false end end
+        if self.highlightFolder then pcall(function() self.highlightFolder:Destroy() end);self.highlightFolder=nil end
+        if next(self.actorVisuals)~=nil then self.actorVisuals={} end
+        if next(self.markerVisuals)~=nil then self.markerVisuals={} end
+    end
+    function R:clearDrawings()
+        self:clearESP()
+        if self.worldGui then pcall(function() self.worldGui:Destroy() end);self.worldGui=nil end
+        self.actorSlots,self.markerSlots={}, {}
+        if self.fovGui then pcall(function() self.fovGui:Destroy() end);self.fovGui=nil;self.fovRing=nil end
+        if self.wallGui then pcall(function() self.wallGui:Destroy() end);self.wallGui=nil;self.wallLine=nil;self.wallText=nil end
+    end
+    local function ensureActorSlot(index)
+        local slot=R.actorSlots[index]
+        if slot then return slot end
+        local gui=ensureWorldGui()
+        if not gui then return nil end
+        slot={}
+        slot.Border=Instance.new("Frame")
+        slot.Border.Name="Border";slot.Border.BackgroundTransparency=1;slot.Border.BorderSizePixel=0;slot.Border.Visible=false;slot.Border.Parent=gui
+        slot.BorderStroke=newStroke(slot.Border,colors.black,3)
+        slot.Box=Instance.new("Frame")
+        slot.Box.Name="Box";slot.Box.BackgroundTransparency=1;slot.Box.BorderSizePixel=0;slot.Box.Visible=false;slot.Box.Parent=gui
+        slot.BoxStroke=newStroke(slot.Box,colors.npc,1)
+        slot.Name=newText(gui,13)
+        slot.Name.AnchorPoint=Vector2.new(0.5,1)
+        slot.Name.Size=UDim2.fromOffset(220,18)
+        slot.Distance=newText(gui,12)
+        slot.Distance.AnchorPoint=Vector2.new(0.5,0)
+        slot.Distance.Size=UDim2.fromOffset(120,16)
+        slot.HealthBorder=Instance.new("Frame")
+        slot.HealthBorder.Name="HealthBorder";slot.HealthBorder.BackgroundColor3=colors.black;slot.HealthBorder.BorderSizePixel=0;slot.HealthBorder.Visible=false;slot.HealthBorder.Parent=gui
+        slot.HealthBackground=Instance.new("Frame")
+        slot.HealthBackground.Name="HealthBackground";slot.HealthBackground.BackgroundColor3=colors.rail;slot.HealthBackground.BorderSizePixel=0;slot.HealthBackground.Visible=false;slot.HealthBackground.Parent=gui
+        slot.Health=Instance.new("Frame")
+        slot.Health.Name="Health";slot.Health.BorderSizePixel=0;slot.Health.Visible=false;slot.Health.Parent=gui
+        R.actorSlots[index]=slot
+        return slot
+    end
+    local function ensureMarkerSlot(index)
+        local label=R.markerSlots[index]
+        if label then return label end
+        local gui=ensureWorldGui()
+        if not gui then return nil end
+        label=newText(gui,13)
+        label.AnchorPoint=Vector2.new(0.5,0.5)
+        label.Size=UDim2.fromOffset(260,18)
+        R.markerSlots[index]=label
+        return label
     end
     function R:actorFrame(entry)
         local root=entry.Root
@@ -6410,12 +6479,14 @@ return function(R)
         end
         return root.CFrame*cached.Offset,cached.Size
     end
-    function R:actorMarker(entry,distance)
+    function R:actorMarker(entry,distance,slotIndex)
         local camera=S.Workspace.CurrentCamera
+        if not camera then return false end
         local frame,size=self:actorFrame(entry)
         local bounds=C.projectBox(camera,frame,size)
-        if not bounds then hide(self.overlays[entry.Model]);return false end
-        local item=overlay(entry.Model,"actor")
+        if not bounds then return false end
+        local slot=ensureActorSlot(slotIndex)
+        if not slot then return false end
         local boxColor=colors.player
         if entry.NPC then
             -- Native superpowered markers: Power (ability id set by Supe kits /
@@ -6423,27 +6494,21 @@ return function(R)
             local superNPC=entry.Model:GetAttribute("Power")~=nil or entry.Model:GetAttribute("Supe")~=nil
             boxColor=superNPC and colors.supe or colors.npc
         end
-        local position=Vector2.new(bounds.X,bounds.Y)
-        local dimensions=Vector2.new(bounds.Width,bounds.Height)
-        local border=drawing(item,"Border","Square",{Filled=false,Thickness=3,Color=colors.black,Visible=false})
-        local box=drawing(item,"Box","Square",{Filled=false,Thickness=1,Visible=false})
-        border.Position=position;border.Size=dimensions;border.Visible=true
-        box.Position=position;box.Size=dimensions;box.Color=boxColor;box.Visible=true
-        local name=drawing(item,"Name","Text",{Size=13,Center=true,Outline=true,Color=colors.white,Visible=false})
-        name.Text=entry.Player and entry.Player.DisplayName or entry.Model.Name
-        name.Position=Vector2.new(bounds.X+bounds.Width/2,bounds.Y-17);name.Visible=true
-        local range=drawing(item,"Distance","Text",{Size=12,Center=true,Outline=true,Color=colors.white,Visible=false})
-        range.Text=string.format("%d 格",math.floor(distance+0.5))
-        range.Position=Vector2.new(bounds.X+bounds.Width/2,bounds.Y+bounds.Height+3);range.Visible=true
+        slot.Border.Position=UDim2.fromOffset(bounds.X,bounds.Y)
+        slot.Border.Size=UDim2.fromOffset(bounds.Width,bounds.Height)
+        slot.Box.Position=slot.Border.Position;slot.Box.Size=slot.Border.Size
+        slot.BoxStroke.Color=boxColor
+        slot.Border.Visible=true;slot.Box.Visible=true
+        slot.Name.Text=entry.Player and entry.Player.DisplayName or entry.Model.Name
+        slot.Name.Position=UDim2.fromOffset(bounds.X+bounds.Width/2,bounds.Y-2);slot.Name.Visible=true
+        slot.Distance.Text=string.format("%d 格",math.floor(distance+0.5))
+        slot.Distance.Position=UDim2.fromOffset(bounds.X+bounds.Width/2,bounds.Y+bounds.Height+4);slot.Distance.Visible=true
         local ratio,shade=C.healthBar(entry.Humanoid.Health,entry.Humanoid.MaxHealth)
-        local rail=drawing(item,"HealthBorder","Square",{Filled=true,Color=colors.black,Visible=false})
-        rail.Position=Vector2.new(bounds.X-8,bounds.Y-1);rail.Size=Vector2.new(6,bounds.Height+2);rail.Visible=true
-        local background=drawing(item,"HealthBackground","Square",{Filled=true,Color=colors.rail,Visible=false})
-        background.Position=Vector2.new(bounds.X-7,bounds.Y);background.Size=Vector2.new(4,bounds.Height);background.Visible=true
-        local health=drawing(item,"Health","Square",{Filled=true,Visible=false})
+        slot.HealthBorder.Position=UDim2.fromOffset(bounds.X-8,bounds.Y-1);slot.HealthBorder.Size=UDim2.fromOffset(6,bounds.Height+2);slot.HealthBorder.Visible=true
+        slot.HealthBackground.Position=UDim2.fromOffset(bounds.X-7,bounds.Y);slot.HealthBackground.Size=UDim2.fromOffset(4,bounds.Height);slot.HealthBackground.Visible=true
         local height=bounds.Height*ratio
-        health.Position=Vector2.new(bounds.X-7,bounds.Y+bounds.Height-height)
-        health.Size=Vector2.new(4,height);health.Color=colors[shade];health.Visible=height>0
+        slot.Health.Position=UDim2.fromOffset(bounds.X-7,bounds.Y+bounds.Height-height)
+        slot.Health.Size=UDim2.fromOffset(4,height);slot.Health.BackgroundColor3=colors[shade];slot.Health.Visible=height>0
         return true
     end
     function R:adorn(instance)
@@ -6462,14 +6527,17 @@ return function(R)
         end
         return part
     end
-    function R:marker(key,point,label,color,adornee)
+    function R:marker(key,point,label,color,adornee,slotIndex)
         local camera=S.Workspace.CurrentCamera
         if not camera then hide(self.overlays[key]);return false end
         local pixel,visible=camera:WorldToViewportPoint(point)
         if not visible or pixel.Z<=0 then hide(self.overlays[key]);return false end
         local item=overlay(key,"object")
-        local name=drawing(item,"Name","Text",{Size=13,Center=true,Outline=true,Visible=false})
-        name.Text=label;name.Color=color;name.Position=Vector2.new(pixel.X,pixel.Y-16);name.Visible=true
+        local text=ensureMarkerSlot(slotIndex or 1)
+        if not text then return false end
+        text.Text=label;text.TextColor3=color
+        text.Position=UDim2.fromOffset(pixel.X,pixel.Y-16);text.Visible=true
+        item.Label=text
         if adornee and adornee.Parent then
             -- Outline objects live in the hidden GUI container (gethui()/CoreGui)
             -- instead of CurrentCamera so game scripts enumerating Workspace
@@ -6506,11 +6574,20 @@ return function(R)
             end
         end
         table.sort(actors,function(a,b) return a.Distance<b.Distance end)
-        local count=0
+        local count,slotIndex=0,0
+        R.actorVisuals={}
         for _,candidate in ipairs(actors) do
-            if count>=80 then break end
-            if R:actorMarker(candidate.Entry,candidate.Distance) then
-                seen[candidate.Entry.Model]=true;count+=1
+            if slotIndex>=80 then break end
+            if R:actorMarker(candidate.Entry,candidate.Distance,slotIndex+1) then
+                slotIndex+=1;count+=1
+                R.actorVisuals[candidate.Entry.Model]=R.actorSlots[slotIndex]
+            end
+        end
+        for i=slotIndex+1,#R.actorSlots do
+            local slot=R.actorSlots[i]
+            if slot.Box.Visible then
+                slot.Border.Visible=false;slot.Box.Visible=false;slot.Name.Visible=false;slot.Distance.Visible=false
+                slot.HealthBorder.Visible=false;slot.HealthBackground.Visible=false;slot.Health.Visible=false
             end
         end
         local markers,byTarget={},{}
@@ -6554,11 +6631,16 @@ return function(R)
             end
         end
         table.sort(markers,function(a,b) return a.Distance<b.Distance end)
-        count=0
+        count=0;local markerIndex=0
+        R.markerVisuals={}
         for _,candidate in ipairs(markers) do
             if count>=24 then break end
-            if R:marker(candidate.Key,candidate.Point,candidate.Label,candidate.Color,candidate.Adornee) then seen[candidate.Key]=true;count+=1 end
+            if R:marker(candidate.Key,candidate.Point,candidate.Label,candidate.Color,candidate.Adornee,markerIndex+1) then
+                seen[candidate.Key]=true;count+=1;markerIndex+=1
+                R.markerVisuals[candidate.Key]=R.markerSlots[markerIndex]
+            end
         end
+        for i=markerIndex+1,#R.markerSlots do R.markerSlots[i].Visible=false end
         for key in pairs(R.overlays) do if not seen[key] then R:removeOverlay(key) end end
     end,{"esp"})
     local prior=R.onSetting
@@ -7135,11 +7217,40 @@ return function(R)
             camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(camera.CFrame.Position,target.Point),1-math.exp(-st.smooth*dt))
         end
     end,{"aim","autoCombat","tasks","autoWall"})
+    local function wallDraw()
+        if R.wallGui and R.wallGui.Parent then return R.wallLine,R.wallText end
+        local hidden=R.hiddenContainer and R.hiddenContainer(R)
+        if not hidden then return nil end
+        local ok,gui,line,text=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            screen.Name="Obs832Wall"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=951
+            screen.Archivable=false
+            local line=Instance.new("Frame")
+            line.Name="Line";line.AnchorPoint=Vector2.new(0.5,0.5)
+            line.BackgroundColor3=Color3.fromRGB(255,255,255);line.BorderSizePixel=0;line.Visible=false;line.Parent=screen
+            local label=Instance.new("TextLabel")
+            label.Name="Damage";label.BackgroundTransparency=1;label.BorderSizePixel=0;label.TextSize=14
+            label.Font=Enum.Font.GothamBold;label.TextStrokeTransparency=0;label.TextStrokeColor3=Color3.fromRGB(0,0,0)
+            label.TextColor3=Color3.fromRGB(255,255,255);label.AnchorPoint=Vector2.new(0.5,0.5)
+            label.Size=UDim2.fromOffset(260,18);label.Visible=false;label.Parent=screen
+            screen.Parent=hidden
+            return screen,line,label
+        end)
+        if not ok or not gui or not line or not text then
+            if ok and gui then pcall(function() gui:Destroy() end) end
+            return nil
+        end
+        R.wallGui,R.wallLine,R.wallText=gui,line,text
+        return line,text
+    end
     R:every("combat/wall",0.2,function()
         if not R.settings.wallPreview or R:blocked() then
             R.wall=nil
-            if R.damageDrawing then R.damageDrawing.Visible=false end
-            if R.pathDrawings then for _,line in ipairs(R.pathDrawings) do line.Visible=false end end
+            if R.wallLine then R.wallLine.Visible=false end
+            if R.wallText then R.wallText.Visible=false end
             return
         end
         local entry=R.target
@@ -7159,14 +7270,22 @@ return function(R)
         local camera=S.Workspace.CurrentCamera
         local a,va=camera:WorldToViewportPoint(result.Origin+camera.CFrame.LookVector)
         local b,vb=camera:WorldToViewportPoint(result.Point)
-        R.pathDrawings=R.pathDrawings or {R:draw("Line",{Thickness=2})}
-        local line=R.pathDrawings[1]
+        local line,text=wallDraw()
+        if not line then return end
+        local color=result.Reached and Color3.fromRGB(100,240,130) or Color3.fromRGB(255,110,110)
+        line.BackgroundColor3=color
         line.Visible=va and vb
-        line.From=Vector2.new(a.X,a.Y);line.To=Vector2.new(b.X,b.Y)
-        line.Color=result.Reached and Color3.fromRGB(100,240,130) or Color3.fromRGB(255,110,110)
-        R.damageDrawing=R.damageDrawing or R:draw("Text",{Size=14,Outline=true,Center=true})
-        R.damageDrawing.Visible=vb;R.damageDrawing.Position=Vector2.new(b.X,b.Y+20);R.damageDrawing.Color=line.Color
-        R.damageDrawing.Text=string.format("穿透 %d 层 · 基础估伤 %.1f%s",result.Walls,result.Damage,result.Reached and "" or " · 遮挡")
+        if va and vb then
+            local ax,ay,bx,by=a.X,a.Y,b.X,b.Y
+            local dx,dy=bx-ax,by-ay
+            line.Position=UDim2.fromOffset((ax+bx)/2,(ay+by)/2)
+            line.Size=UDim2.fromOffset(math.sqrt(dx*dx+dy*dy),2)
+            line.Rotation=math.deg(math.atan2(dy,dx))
+        end
+        text.Visible=vb==true
+        text.Position=UDim2.fromOffset(b.X,b.Y+20)
+        text.TextColor3=color
+        text.Text=string.format("穿透 %d 层 · 基础估伤 %.1f%s",result.Walls,result.Damage,result.Reached and "" or " · 遮挡")
     end,{"wallPreview"})
 end
 
@@ -9733,18 +9852,42 @@ return function(R)
         pcall(function() hud.Bg.Visible=false end)
         for _,line in ipairs(hud.Lines) do pcall(function() line.Visible=false end) end
         if remove then
-            pcall(function() hud.Bg:Remove() end)
-            for _,line in ipairs(hud.Lines) do pcall(function() line:Remove() end) end
+            pcall(function() hud.Gui:Destroy() end)
             state.hud=nil
         end
     end
     local function ensureHud()
         if state.hud then return state.hud end
-        local hud={Lines={}}
-        hud.Bg=R:draw("Square",{Filled=true,Color=Color3.fromRGB(10,12,18),Transparency=0.28,Visible=false})
-        for i=1,6 do
-            hud.Lines[i]=R:draw("Text",{Size=14,Outline=true,Center=false,Color=Color3.fromRGB(235,238,245),Visible=false})
+        local hidden=R.hiddenContainer and R.hiddenContainer(R)
+        if not hidden then return nil end
+        local ok,gui,bg,lines=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            screen.Name="Obs832Threat"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=952
+            screen.Archivable=false
+            local bg=Instance.new("Frame")
+            bg.Name="Bg";bg.BackgroundColor3=Color3.fromRGB(10,12,18);bg.BackgroundTransparency=0.28
+            bg.BorderSizePixel=0;bg.Visible=false;bg.Parent=screen
+            local lines={}
+            for i=1,6 do
+                local line=Instance.new("TextLabel")
+                line.Name="Line"..i;line.BackgroundTransparency=1;line.BorderSizePixel=0
+                line.TextSize=14;line.Font=Enum.Font.GothamBold;line.TextColor3=Color3.fromRGB(235,238,245)
+                line.TextStrokeTransparency=0;line.TextStrokeColor3=Color3.fromRGB(0,0,0)
+                line.TextXAlignment=Enum.TextXAlignment.Left;line.AnchorPoint=Vector2.new(0,0)
+                line.Size=UDim2.fromOffset(360,18);line.Visible=false;line.Parent=screen
+                lines[i]=line
+            end
+            screen.Parent=hidden
+            return screen,bg,lines
+        end)
+        if not ok or not gui or not bg or not lines then
+            if ok and gui then pcall(function() gui:Destroy() end) end
+            return nil
         end
+        local hud={Gui=gui,Bg=bg,Lines=lines}
         state.hud=hud
         return hud
     end
@@ -9768,8 +9911,9 @@ return function(R)
         local viewport=camera.ViewportSize
         if viewport.X<=0 then hideHud(false);return end
         local hud=ensureHud()
+        if not hud then return end
         local x=math.max(8,viewport.X-372);local y=86
-        hud.Bg.Position=Vector2.new(x-6,y-4);hud.Bg.Size=Vector2.new(366,count*20+10);hud.Bg.Visible=true
+        hud.Bg.Position=UDim2.fromOffset(x-6,y-4);hud.Bg.Size=UDim2.fromOffset(366,count*20+10);hud.Bg.Visible=true
         for index,line in ipairs(hud.Lines) do
             if index<=count then
                 local entry=entries[index].Entry
@@ -9791,8 +9935,8 @@ return function(R)
                 if model:GetAttribute("Stunned")==true then parts[#parts+1]="眩晕" end
                 if model:GetAttribute("Cuffed")~=nil then parts[#parts+1]="被铐" end
                 line.Text=table.concat(parts," | ")
-                line.Position=Vector2.new(x,y+(index-1)*20)
-                line.Color=entries[index].Distance<=25 and Color3.fromRGB(255,120,110) or Color3.fromRGB(232,236,244)
+                line.Position=UDim2.fromOffset(x,y+(index-1)*20)
+                line.TextColor3=entries[index].Distance<=25 and Color3.fromRGB(255,120,110) or Color3.fromRGB(232,236,244)
                 line.Visible=true
             else line.Visible=false end
         end
@@ -9874,6 +10018,25 @@ return function(R)
     }
     local hud={bg=nil,lines={},count=7}
     local marker=nil
+    local powerGui=nil
+    local function ensurePowerGui()
+        if powerGui and powerGui.Parent then return powerGui end
+        local hidden=R.hiddenContainer and R.hiddenContainer(R)
+        if not hidden then return nil end
+        local ok,screen=pcall(function()
+            local s=Instance.new("ScreenGui")
+            s.Name="Obs832Power"
+            s.ResetOnSpawn=false
+            s.IgnoreGuiInset=true
+            s.DisplayOrder=953
+            s.Archivable=false
+            s.Parent=hidden
+            return s
+        end)
+        if not ok or not screen then return nil end
+        powerGui=screen
+        return powerGui
+    end
 
     local function splitLines(text)
         local result={}
@@ -10191,7 +10354,7 @@ return function(R)
     local function removeMarker()
         if marker then
             pcall(function() marker.Visible=false end)
-            pcall(function() marker:Remove() end)
+            pcall(function() marker:Destroy() end)
             marker=nil
         end
     end
@@ -10203,9 +10366,22 @@ return function(R)
         local screen=camera:WorldToViewportPoint(point)
         if not C.vector(screen) or screen.Z<=0.05 then removeMarker();return end
         if not marker then
-            marker=R:draw("Square",{Filled=false,Thickness=2,Size=Vector2.new(18,18),Color=Color3.fromRGB(120,210,255),Transparency=0.05,Visible=false})
+            local gui=ensurePowerGui()
+            if not gui then return end
+            local ok,frame=pcall(function()
+                local f=Instance.new("Frame")
+                f.Name="TeleportMarker";f.AnchorPoint=Vector2.new(0,0)
+                f.BackgroundTransparency=1;f.BorderSizePixel=0;f.Size=UDim2.fromOffset(18,18)
+                local stroke=Instance.new("UIStroke")
+                stroke.Color=Color3.fromRGB(120,210,255);stroke.Thickness=2;stroke.Transparency=0.05
+                stroke.Parent=f
+                f.Visible=false;f.Parent=gui
+                return f
+            end)
+            if not ok or not frame then return end
+            marker=frame
         end
-        marker.Position=Vector2.new(math.floor(screen.X-9),math.floor(screen.Y-9))
+        marker.Position=UDim2.fromOffset(math.floor(screen.X-9),math.floor(screen.Y-9))
         marker.Visible=true
     end
 
@@ -10302,23 +10478,40 @@ return function(R)
         local signature=table.concat(compact,"\n")
         if state.hudSignature==signature and hud.bg then return end
         if not hud.bg then
-            hud.bg=R:draw("Square",{Filled=true,Color=Color3.fromRGB(10,12,18),Transparency=0.28,Visible=false})
-            for i=1,hud.count do
-                hud.lines[i]=R:draw("Text",{Size=14,Outline=true,Center=false,Color=Color3.fromRGB(232,236,244),Visible=false})
-            end
+            local gui=ensurePowerGui()
+            if not gui then return end
+            local ok,bg,hudLabels=pcall(function()
+                local bg=Instance.new("Frame")
+                bg.Name="HudBg";bg.BackgroundColor3=Color3.fromRGB(10,12,18);bg.BackgroundTransparency=0.28
+                bg.BorderSizePixel=0;bg.Visible=false;bg.Parent=gui
+                local created={}
+                for i=1,hud.count do
+                    local line=Instance.new("TextLabel")
+                    line.Name="HudLine"..i;line.BackgroundTransparency=1;line.BorderSizePixel=0
+                    line.TextSize=14;line.Font=Enum.Font.GothamBold;line.TextColor3=Color3.fromRGB(232,236,244)
+                    line.TextStrokeTransparency=0;line.TextStrokeColor3=Color3.fromRGB(0,0,0)
+                    line.TextXAlignment=Enum.TextXAlignment.Left;line.AnchorPoint=Vector2.new(0,0)
+                    line.Size=UDim2.fromOffset(380,18);line.Visible=false;line.Parent=gui
+                    created[i]=line
+                end
+                return bg,created
+            end)
+            if not ok or not bg or not hudLabels then return end
+            hud.bg=bg
+            for i=1,hud.count do hud.lines[i]=hudLabels[i] end
         end
         local camera=Workspace.CurrentCamera
         local x=16
         local y=camera and math.max(70,camera.ViewportSize.Y*0.1) or 90
-        hud.bg.Position=Vector2.new(x-6,y-4)
-        hud.bg.Size=Vector2.new(380,hud.count*20+10)
+        hud.bg.Position=UDim2.fromOffset(x-6,y-4)
+        hud.bg.Size=UDim2.fromOffset(380,hud.count*20+10)
         hud.bg.Visible=true
         for i=1,hud.count do
             local line=hud.lines[i]
             local text=compact[i] or ""
             line.Text=text
-            line.Position=Vector2.new(x,y+(i-1)*20)
-            line.Color=i==1 and Color3.fromRGB(255,215,110) or Color3.fromRGB(232,236,244)
+            line.Position=UDim2.fromOffset(x,y+(i-1)*20)
+            line.TextColor3=i==1 and Color3.fromRGB(255,215,110) or Color3.fromRGB(232,236,244)
             line.Visible=text~=""
         end
         state.hudSignature=signature
@@ -10412,12 +10605,16 @@ return function(R)
         return copy
     end
 
+    function panel.guiState()
+        return {gui=powerGui,bg=hud.bg,lines=hud.lines,marker=marker}
+    end
+
     local function clearHudObjects()
-        for _,line in ipairs(hud.lines) do pcall(function() line:Remove() end) end
-        hud.lines={}
-        if hud.bg then pcall(function() hud.bg:Remove() end);hud.bg=nil end
+        marker=nil
+        if powerGui then pcall(function() powerGui:Destroy() end);powerGui=nil end
+        for i=1,#hud.lines do hud.lines[i]=nil end
+        hud.bg=nil
         state.hudSignature=nil
-        removeMarker()
     end
 
     local function cleanup()
@@ -10858,7 +11055,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.8.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.9.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
