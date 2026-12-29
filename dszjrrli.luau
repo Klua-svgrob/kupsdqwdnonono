@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.10.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.10.1 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7292,11 +7292,11 @@ return function(R)
         if R:blocked() then R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or taskFight) then R.target=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or taskFight) then R.target=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
         if st.autoWall then R:updateAutoWallTarget(R.target) else R.autoWallTarget=nil end
         if st.silent or st.tk or st.laser or R.advAimEnabled then R:installAim() else R.ledger:restore("aim") end
-    end,{"aim","silent","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","tasks"})
+    end,{"aim","silent","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","tasks"})
     R:every("combat/gun",0.2,function()
         local st=R.settings
         if not st.weaponMods and not st.fullAuto and not st.infiniteAmmo then R.ledger:restore("gun");R.gunPatchState=nil;return end
@@ -7536,13 +7536,140 @@ return function(R)
         text.TextColor3=color
         text.Text=string.format("穿透 %d 层 · 基础估伤 %.1f%s",result.Walls,result.Damage,result.Reached and "" or " · 遮挡")
     end,{"wallPreview"})
-    -- Instant bullet resolution ("bullet teleport"). The native Bullets module
-    -- stores local bullets in a list captured as an upvalue of Bullets.Fire/Step
-    -- and walks each bullet along its Ballistics path on Heartbeat. Setting the
-    -- built-in `Carry` fast-forward makes the next step resolve the whole path
-    -- at once, so the hit claim is sent against the pose rendered right now
-    -- (no movement lead needed). The server still validates the claim: a target
-    -- behind cover is rejected server-side, as with any native shot.
+    -- Bullet teleport ("子弹传送"): move the outgoing bullet's origin next to the
+    -- aimed target so neither the server's shot simulation nor the local Bullets
+    -- walk has a flight phase to cover. Both the Fire packet (Network.Send) and
+    -- the local visual/hit simulation (GunPresentation.Shot) receive the same
+    -- shifted origin and direction; the server still validates line of sight, so
+    -- shots through cover keep being rejected like native wall hits.
+    function R:teleportSight(entry,origin,point)
+        local delta=point-origin
+        if delta.Magnitude<0.1 then return false end
+        local params=RaycastParams.new()
+        local list={}
+        local workspaceRoot=S.Workspace
+        local map=workspaceRoot:FindFirstChild("Map")
+        map=map and map:FindFirstChild("Tangible")
+        if map then list[#list+1]=map end
+        for _,name in ipairs({"Entities","ClientRagdolls","Airdrops","Vehicles","Tram","Pedestrians","Motorists"}) do
+            local folder=workspaceRoot:FindFirstChild(name)
+            if folder then list[#list+1]=folder end
+        end
+        local misc=workspaceRoot:FindFirstChild("Misc")
+        if misc and misc:FindFirstChild("Weapons") then list[#list+1]=misc.Weapons end
+        if #list>0 then
+            params.FilterType=Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances=list
+        else
+            params.FilterType=Enum.RaycastFilterType.Exclude
+            local character=self.Player.Character
+            params.FilterDescendantsInstances=character and {character} or {}
+        end
+        local result=workspaceRoot:Raycast(origin,delta,params)
+        return not result or result.Instance:IsDescendantOf(entry.Model)
+    end
+    function R:teleportShotTarget(origin,direction)
+        local function resolve(entry)
+            if not (entry and entry.Model and entry.Model.Parent and entry.Humanoid and entry.Humanoid.Health>0) then return nil end
+            local part=entry.Part
+            if not part or not C.vector(part.Position) then
+                local ok,value=pcall(self.aimPart,self,entry)
+                if not ok or not value or not C.vector(value.Position) then return nil end
+                part=value
+            end
+            local aim=C.vector(entry.Point) and entry.Point or part.Position
+            local delta=aim-origin
+            local along=delta:Dot(direction)
+            if along<=3 then return nil end
+            local offset=(delta-direction*along).Magnitude
+            if offset>2.5+along*0.06 then return nil end
+            local ok,velocity,acceleration=pcall(self.targetMotion,self,entry,part)
+            if not ok or not C.vector(velocity) then velocity=Vector3.new(0,0,0) end
+            if not C.vector(acceleration) then acceleration=Vector3.new(0,0,0) end
+            return part.Position+velocity*TELEPORT_LEAD+acceleration*(TELEPORT_LEAD*TELEPORT_LEAD*0.5)
+        end
+        local point=resolve(self.target)
+        if point then return self.target,point end
+        for _,entry in ipairs(self.actors or {}) do
+            if not entry.Friendly and entry~=self.target then
+                point=resolve(entry)
+                if point then return entry,point end
+            end
+        end
+        return nil
+    end
+    function R:teleportPacket(channel,payload)
+        if not self.settings.bulletTeleport or self:blocked() then return nil end
+        if channel~="Weapons" and channel~="WeaponsUnreliable" then return nil end
+        if type(payload)~="table" or payload.A~="Fire" or not C.vector(payload.O) or not C.vector(payload.D) then return nil end
+        local character=self.Player.Character
+        if not character then return nil end
+        local gun=self:gunDefinition()
+        if not bulletTeleportable(gun) then return nil end
+        local inventory=self:module("Inventory")
+        local equipped=inventory and type(inventory.GetEquippedItem)=="function" and inventory.GetEquippedItem()
+        if payload.G~=nil and equipped~=nil and payload.G~=equipped then return nil end
+        local entry,point=self:teleportShotTarget(payload.O,payload.D)
+        if not entry then return nil end
+        local delta=point-payload.O
+        local distance=delta.Magnitude
+        if distance<3 then return nil end
+        if not self:teleportSight(entry,payload.O,point) then return nil end
+        local direction=delta.Unit
+        local backoff=math.min(1.5,distance*0.2)
+        local shifted=point-direction*backoff
+        self.teleportShot={At=os.clock(),Rig=character,From=payload.O,Origin=shifted,Direction=direction,Model=entry.Model}
+        local copy=table.clone(payload)
+        copy.O=shifted
+        copy.D=direction
+        return copy
+    end
+    function R:installTeleportHooks()
+        if self.ledger.Groups.teleport then
+            assert(self.ledger:owned("teleport"),"子弹传送接口所有权改变")
+            return true
+        end
+        local network=self:module("Network")
+        local presentation=self:module("GunPresentation")
+        if not (type(network)=="table" and type(network.Send)=="function"
+            and type(presentation)=="table" and type(presentation.Shot)=="function") then
+            return false
+        end
+        local nativeSend=network.Send
+        local nativeShot=presentation.Shot
+        local ok,message=pcall(function()
+            R:patch("teleport",network,"Send",function(networkSelf,channel,payload,...)
+                local called,shifted=pcall(R.teleportPacket,R,channel,payload)
+                if called and shifted then return nativeSend(networkSelf,channel,shifted,...) end
+                return nativeSend(networkSelf,channel,payload,...)
+            end)
+            R:patch("teleport",presentation,"Shot",function(presentationSelf,rig,origin,direction,...)
+                local record=R.teleportShot
+                if record and rig==record.Rig and C.vector(origin) and (origin-record.From).Magnitude<3
+                    and os.clock()-record.At<0.15 then
+                    R.teleportShot=nil
+                    return nativeShot(presentationSelf,rig,record.Origin,record.Direction,...)
+                end
+                return nativeShot(presentationSelf,rig,origin,direction,...)
+            end)
+        end)
+        if not ok then
+            self.ledger:restore("teleport")
+            self:issue("teleport",message)
+            return false
+        end
+        return true
+    end
+    function R:restoreTeleportHooks()
+        self.teleportShot=nil
+        if not self.ledger.Groups.teleport then return true end
+        return self.ledger:restore("teleport")
+    end
+    -- Fallback fast-forward: the native Bullets module stores local bullets in a
+    -- list captured as an upvalue of Bullets.Fire/Step and walks each bullet along
+    -- its Ballistics path on Heartbeat. Setting the built-in `Carry` fast-forward
+    -- resolves the remaining path in the next step (used when no teleport origin
+    -- was written for a shot, e.g. the origin hook was unavailable).
     local function bulletList(bullets)
         if type(debug.getupvalues)~="function" or type(bullets)~="table" or type(bullets.Fire)~="function" then return nil end
         local ok,values=pcall(debug.getupvalues,bullets.Fire)
@@ -7568,27 +7695,33 @@ return function(R)
     end
     R:every("combat/teleport",0.016,function()
         if not R.settings.bulletTeleport or R:blocked() then
+            R:restoreTeleportHooks()
             R.teleportList=nil
             R.status.BulletTeleport=nil
             return
         end
+        local installed=R:installTeleportHooks()
         local character=R.Player.Character
         if not character then return end
         local list=bulletList(R:module("Bullets"))
-        if not list then
-            R.status.BulletTeleport="等待本地子弹"
-            return
-        end
         local advanced=0
-        for i=#list,1,-1 do
-            local bullet=list[i]
-            if type(bullet)=="table" and bullet.Shooter==character and not bullet.Expired
-                and C.finite(bullet.Duration) and C.finite(bullet.Time) and bullet.Time<bullet.Duration then
-                bullet.Carry=bullet.Duration
-                advanced+=1
+        if list then
+            for i=#list,1,-1 do
+                local bullet=list[i]
+                if type(bullet)=="table" and bullet.Shooter==character and not bullet.Expired
+                    and C.finite(bullet.Duration) and C.finite(bullet.Time) and bullet.Time<bullet.Duration then
+                    bullet.Carry=bullet.Duration
+                    advanced+=1
+                end
             end
         end
-        R.status.BulletTeleport=string.format("已开启 · 本帧快进 %d 发",advanced)
+        if not installed then
+            R.status.BulletTeleport="等待网络 / 表现模块"
+        elseif list then
+            R.status.BulletTeleport=string.format("弹道改写就绪 · 本帧快进 %d 发",advanced)
+        else
+            R.status.BulletTeleport="弹道改写就绪 · 等待本地子弹"
+        end
     end,{"bulletTeleport"})
 end
 
@@ -11055,9 +11188,9 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"range","目标距离",50,1500)
     slider(left,"smooth","自瞄跟随速度",1,35)
     toggle(left,"prediction","移动与弹道下坠预判")
-    toggle(left,"bulletTeleport","子弹传送（本地子弹即时结算）")
+    toggle(left,"bulletTeleport","子弹传送（开火起点写到目标前）")
     left:AddLabel("预判按每把枪的弹速 / 重力 / 射程求解拦截点，发射器按游戏投掷物飞行模型计算；空中目标计入重力。",true)
-    left:AddLabel("子弹传送让本地子弹跳过飞行、按当前目标姿态立刻结算；仍会被服务端遮挡校验拒绝，能否被接受未实测。",true)
+    left:AddLabel("子弹传送把 Fire 包与本地子弹的开火起点移到瞄准目标前约 1.5 格，直线逼近时直接命中；服务端仍会校验视线，墙后 / 无视线时不改写。",true)
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
     left:AddLabel("仅当弹道可穿透墙体并到达目标时生效；需持枪，可与静默瞄准 / 自瞄 / 自动扳机叠加；穿透参数取自当前武器。",true)
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
@@ -11366,7 +11499,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.10.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.10.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -11568,7 +11701,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport"}) do self.ledger:restore(group) end
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
@@ -11580,7 +11713,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.running=false
         if self.clearPowerPanelForUnload then pcall(self.clearPowerPanelForUnload,self) end
         for _,connection in ipairs(self.connections) do pcall(function()connection:Disconnect()end) end
-        self.cleanupIncomplete=self.staminaHook~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil
+        self.cleanupIncomplete=self.staminaHook~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
         for group in pairs(self.ledger.Groups) do if not self.ledger:restore(group) then self.cleanupIncomplete=true;self:issue(group,"卸载恢复失败") end end
         if self.clearDrawings then self:clearDrawings() end
         for thread in pairs(self.nativeTasks) do
