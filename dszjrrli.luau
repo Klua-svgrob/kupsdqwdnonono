@@ -10725,7 +10725,7 @@ return function(R, MakeLibrary, InstallStatus)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
         if (key=="silent" or key=="aim" or key=="trigger") and type(object.AddKeyPicker)=="function" then
             object:AddKeyPicker("P832_"..key.."Key",{
-                Default="None",
+                Default=(key=="trigger") and "Q" or "None",
                 Mode="Toggle",
                 Modes={"Toggle"},
                 SyncToggleState=true,
@@ -11056,6 +11056,9 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"停止全部自动操作",function()R:Stop()end)
     button(right,"重置人物（游戏原生）",function()
         R:requestReset();library:Notify("重置已排队；处理结果见设置状态",4)
+    end)
+    button(right,"自杀",function()
+        R:requestReset();library:Notify("自杀请求已排队（游戏原生 ResetCharacter）；处理结果见设置状态",4)
     end)
     right:AddLabel("重置前会停用脚本功能；战斗中或死亡时可能被游戏拒绝。",true)
     button(right,"恢复界面异常导致的暂停",function()
