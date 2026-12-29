@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.9.1 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.10.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -6679,6 +6679,225 @@ end)()
 local InstallCombat = (function()
 return function(R)
     local C,S=R.Core,R.Services
+    -- Frame budget between the aim tick, the native fire frame and the instant
+    -- claim when bullet teleport is active (the claim uses the rendered pose).
+    local TELEPORT_LEAD=0.03
+    local function bulletTeleportable(gun)
+        return type(gun)=="table" and type(gun.Projectile)=="table" and not gun.Round and not gun.Stream
+            and gun.Item~="PresentLauncher" and C.finite(gun.Projectile.Speed) and gun.Projectile.Speed>1
+    end
+    -- Ballistics.Path projectile: PositionAt(t) = Origin + Velocity*t - (0, Gravity*t^2/2, 0),
+    -- |Velocity| = Speed. Returns the low-arc flight time to `target` or nil when unreachable.
+    local function bulletFlight(origin,target,speed,gravity)
+        local dx,dy,dz=target.X-origin.X,target.Y-origin.Y,target.Z-origin.Z
+        local d2=dx*dx+dy*dy+dz*dz
+        if d2<1e-6 then return 0 end
+        if not (C.finite(gravity) and gravity>1e-4) then return math.sqrt(d2)/speed end
+        -- (g^2/4)T^4 + (g*dy - s^2)T^2 + d^2 = 0
+        local b=speed*speed-gravity*dy
+        local disc=b*b-gravity*gravity*d2
+        if disc<0 then return nil end
+        local x=(b-math.sqrt(disc))/(gravity*gravity*0.5)
+        if x<=0 then return nil end
+        return math.sqrt(x)
+    end
+    -- Throwables flight sampled in its vertical launch plane with the same fixed
+    -- 60 Hz model as ThrowFlight.Advance: motor acceleration along the heading
+    -- until burnout (no gravity or drag while burning), then drag and gravity.
+    local function roundCross(flight,speed,pitch,distance,maxTime)
+        local motor,gravity,drag=flight.Motor,flight.Gravity or 0,flight.Drag or 0
+        local DT=1/60
+        local damp=math.exp(-drag*DT)
+        local fall=gravity*DT
+        local burnout=motor and (motor.Start+motor.Burn) or math.huge
+        local cos,sin=math.cos(pitch),math.sin(pitch)
+        local hx,vy=cos*speed,sin*speed
+        local x,y,t=0,0,0
+        while t<maxTime-1e-9 do
+            local dt=DT
+            local burning=motor~=nil and t<burnout
+            if burning then dt=math.min(DT,burnout-t) end
+            if t+dt>maxTime then dt=maxTime-t end
+            local nx,ny
+            if burning then
+                -- The native stepper ends the burn exactly at Burnout, then starts
+                -- the post-burn grid from there.
+                local mdt=math.max(t+dt-math.max(t,motor.Start),0)
+                nx=x+hx*dt+cos*(motor.Accel*mdt*mdt*0.5)
+                ny=y+vy*dt+sin*(motor.Accel*mdt*mdt*0.5)
+                hx=hx+cos*(motor.Accel*mdt)
+                vy=vy+sin*(motor.Accel*mdt)
+            else
+                local nhx,nvy=hx*damp,vy*damp-fall
+                nx=x+(hx+nhx)*0.5*dt
+                ny=y+(vy+nvy)*0.5*dt
+                hx,vy=nhx,nvy
+            end
+            if nx>=distance and nx>x+1e-9 then
+                local f=math.clamp((distance-x)/(nx-x),0,1)
+                return y+(ny-y)*f,t+dt*f
+            end
+            x,y,t=nx,ny,t+dt
+            if distance>0.05 and hx<=0.001 then break end
+        end
+        return nil,nil
+    end
+    -- Lowest launch pitch whose round reaches the target's horizontal distance at
+    -- the requested height rise. Returns pitch (radians) and the arrival time.
+    local function roundPitch(flight,speed,distance,rise,maxTime)
+        local previous=nil
+        local function evaluate(pitch)
+            local y,time=roundCross(flight,speed,pitch,distance,maxTime)
+            if not y then return nil,nil end
+            return y-rise,time
+        end
+        for step=0,11 do
+            local pitch=math.rad(-50+step*10)
+            local err,time=evaluate(pitch)
+            if err and err>=0 then
+                if not previous then return pitch,time end
+                local low,high=previous,pitch
+                local highTime=time
+                for _=1,10 do
+                    local mid=(low+high)*0.5
+                    local midError,midTime=evaluate(mid)
+                    if midError and midError>=0 then
+                        high,highTime=mid,midTime
+                    else
+                        low=mid
+                    end
+                end
+                return high,highTime
+            end
+            previous=pitch
+        end
+        return nil,nil
+    end
+    function R:aimPart(entry)
+        return entry.Model:FindFirstChild(self.settings.aimPart=="头部" and "Head" or "UpperTorso") or entry.Root
+    end
+    function R:aimOrigin(gun)
+        local character,_,root=self:body()
+        if not character or not root then return nil end
+        local now=os.clock()
+        local round=gun and gun.Round or nil
+        local cache=self.aimOriginCache
+        if cache and cache.Character==character and cache.Round==round and cache.At and now-cache.At<0.05 and C.vector(cache.Origin) then
+            return cache.Origin
+        end
+        local origin
+        local presentation=self:module("GunPresentation")
+        if type(presentation)=="table" then
+            if round and type(presentation.GetLaunch)=="function" then
+                local ok,value=pcall(presentation.GetLaunch,character,1)
+                if ok and C.vector(value) then origin=value end
+            end
+            if not origin and type(presentation.GetMuzzle)=="function" then
+                local ok,value=pcall(presentation.GetMuzzle,character)
+                if ok and C.vector(value) then origin=value end
+            end
+        end
+        if not origin then
+            local head=character:FindFirstChild("Head")
+            if head and C.vector(head.Position) then origin=head.Position
+            else origin=root.Position+Vector3.new(0,1.5,0) end
+        end
+        self.aimOriginCache={Character=character,Round=round,At=now,Origin=origin}
+        return origin
+    end
+    function R:targetMotion(entry,part)
+        local velocity=entry.Root and entry.Root.AssemblyLinearVelocity
+        local replication=self:module("Replication")
+        if replication and type(replication.GetVelocity)=="function" then
+            local ok,value=pcall(replication.GetVelocity,entry.Model)
+            if ok and C.vector(value) then velocity=value end
+        end
+        if not C.vector(velocity) then velocity=Vector3.new(0,0,0) end
+        local acceleration=Vector3.new(0,0,0)
+        local humanoid=entry.Humanoid
+        if humanoid and humanoid.Sit~=true and humanoid.FloorMaterial==Enum.Material.Air then
+            local gravity=self.Services.Workspace.Gravity
+            if C.finite(gravity) and gravity>0 then acceleration=Vector3.new(0,-gravity,0) end
+        end
+        return velocity,acceleration
+    end
+    function R:predictRound(entry,part,gun,origin,velocity,acceleration)
+        local raw=part.Position
+        local rules=self:module("ThrowRules")
+        local item=rules and type(rules.Get)=="function" and rules.Get(gun.Round)
+        local flight=type(item)=="table" and item.Flight or nil
+        if type(flight)~="table" or flight.Bounce or flight.Seek then return raw end
+        local speed=gun.Projectile and gun.Projectile.Speed
+        if not C.finite(speed) or speed<=1 then return raw end
+        local maxTime=C.finite(flight.MaxFlight) and math.clamp(flight.MaxFlight,0.2,6) or 4
+        local now=os.clock()
+        local cache=self.roundCache
+        if cache and cache.Model==entry.Model and cache.Gun==gun and cache.At and now-cache.At<0.08
+            and C.vector(cache.Origin) and (cache.Origin-origin).Magnitude<1.5 and C.vector(cache.Offset) then
+            return raw+cache.Offset
+        end
+        local solved,solvedPitch=nil,nil
+        local candidate=raw
+        for _=1,3 do
+            local dx,dz=candidate.X-origin.X,candidate.Z-origin.Z
+            local distance=math.sqrt(dx*dx+dz*dz)
+            if distance<0.5 then break end
+            local pitch,time=roundPitch(flight,speed,distance,candidate.Y-origin.Y,maxTime)
+            if not pitch or not time then break end
+            solved,solvedPitch=candidate,pitch
+            local moved=raw+velocity*time+acceleration*(time*time*0.5)
+            if (moved-candidate).Magnitude<0.25 then break end
+            candidate=moved
+        end
+        if not solved then return raw end
+        local dx,dz=solved.X-origin.X,solved.Z-origin.Z
+        local distance=math.sqrt(dx*dx+dz*dz)
+        if distance<0.5 then return raw end
+        local azimuth=Vector3.new(dx/distance,0,dz/distance)
+        local aim=origin+(azimuth*math.cos(solvedPitch)+Vector3.new(0,1,0)*math.sin(solvedPitch))*distance
+        self.roundCache={Model=entry.Model,Gun=gun,Origin=origin,At=now,Offset=aim-raw}
+        return aim
+    end
+    function R:predictPoint(entry,part,gun)
+        local raw=part.Position
+        local origin=self:aimOrigin(gun)
+        if not origin then return raw end
+        local velocity,acceleration=self:targetMotion(entry,part)
+        if gun.Round then
+            if gun.Stream then return raw end
+            return self:predictRound(entry,part,gun,origin,velocity,acceleration)
+        end
+        if gun.Stream then return raw end
+        local projectile=gun.Projectile
+        if type(projectile)~="table" or not C.finite(projectile.Speed) or projectile.Speed<=1 then return raw end
+        local gravity=C.finite(projectile.Gravity) and math.max(0,projectile.Gravity) or 0
+        local speed=projectile.Speed
+        local maxRange=C.finite(projectile.Range) and projectile.Range>0 and projectile.Range or nil
+        local maxFlight=maxRange and maxRange/speed or nil
+        local point=raw
+        local flight
+        if self.settings.bulletTeleport and bulletTeleportable(gun) then
+            -- The claim resolves on the next heartbeat against the pose rendered now;
+            -- only the aim-tick / claim-frame delay needs a lead, not the bullet flight.
+            point=raw+velocity*TELEPORT_LEAD+acceleration*(TELEPORT_LEAD*TELEPORT_LEAD*0.5)
+            flight=bulletFlight(origin,point,speed,gravity)
+        else
+            local t=bulletFlight(origin,raw,speed,gravity)
+            if t then
+                for _=1,4 do
+                    local nextPoint=raw+velocity*t+acceleration*(t*t*0.5)
+                    local nextTime=bulletFlight(origin,nextPoint,speed,gravity)
+                    if not nextTime then break end
+                    point,flight=nextPoint,nextTime
+                    t=nextTime
+                end
+            end
+        end
+        if not flight or flight<=0 then return raw end
+        if maxFlight and flight>maxFlight+1e-3 then return raw end
+        local drop=gravity>0 and gravity*flight*flight*0.5 or 0
+        return point+Vector3.new(0,drop,0)
+    end
     function R:restoreMelee()
         local hook=self.meleeHook
         if not hook then return true end
@@ -6905,22 +7124,13 @@ return function(R)
         if inventory and gunsmith then return gunsmith.For(self.Player,inventory.GetEquippedItem()) end
         return nil
     end
-    function R:predicted(entry)
-        local part=entry.Model:FindFirstChild(self.settings.aimPart=="头部" and "Head" or "UpperTorso") or entry.Root
+    function R:predicted(entry,part)
+        part=part or self:aimPart(entry)
         local point=part.Position
         local gun=self:gunDefinition()
-        if self.settings.prediction and gun and gun.Projectile and C.finite(gun.Projectile.Speed) and gun.Projectile.Speed>1 then
-            local camera=S.Workspace.CurrentCamera
-            if camera then
-                local flight=math.clamp((point-camera.CFrame.Position).Magnitude/gun.Projectile.Speed,0,1)
-                local velocity=entry.Root.AssemblyLinearVelocity
-                local replication=self:module("Replication")
-                if replication and type(replication.GetVelocity)=="function" then
-                    local ok,value=pcall(replication.GetVelocity,entry.Model)
-                    if ok and C.vector(value) then velocity=value end
-                end
-                point+=velocity*flight+Vector3.new(0,(gun.Projectile.Gravity or 0)*flight*flight/2,0)
-            end
+        if self.settings.prediction and gun then
+            local ok,value=pcall(self.predictPoint,self,entry,part,gun)
+            if ok and C.vector(value) then point=value end
         end
         return point,part
     end
@@ -6992,13 +7202,16 @@ return function(R)
             if allowed and not entry.Friendly and entry.Model.Parent and entry.Humanoid.Health>0 then
                 local distance=(entry.Root.Position-root.Position).Magnitude
                 if distance<= (npcOnly and self.settings.farmRange or self.settings.range) then
-                    local point,part=self:predicted(entry)
-                    local pixel,onScreen=camera:WorldToViewportPoint(point)
+                    -- Score and visibility use the rendered pose; the compensated
+                    -- aim point is solved once for the chosen target below.
+                    local part=self:aimPart(entry)
+                    local current=part.Position
+                    local pixel,onScreen=camera:WorldToViewportPoint(current)
                     local pixels=(Vector2.new(pixel.X,pixel.Y)-mouse).Magnitude
-                    local visible=not self.settings.wallCheck or self:visible(entry,part.Position)
+                    local visible=not self.settings.wallCheck or self:visible(entry,current)
                     local wallAllowed=false
                     if not visible and self.settings.autoWall then
-                        local info=self:autoWallCheck(entry,part.Position)
+                        local info=self:autoWallCheck(entry,current)
                         if info and info.Reached and (info.Walls or 0)>0 and (info.Damage or 0)>0 then
                             wallAllowed=true
                         end
@@ -7021,11 +7234,15 @@ return function(R)
                         end
                         if value<score then
                             score=value
-                            best={Model=entry.Model,Root=entry.Root,Part=part,Point=point,NPC=entry.NPC,Distance=distance,Humanoid=entry.Humanoid,Player=entry.Player,Friendly=entry.Friendly}
+                            best={Model=entry.Model,Root=entry.Root,Part=part,Point=current,NPC=entry.NPC,Distance=distance,Humanoid=entry.Humanoid,Player=entry.Player,Friendly=entry.Friendly}
                         end
                     end
                 end
             end
+        end
+        if best then
+            local point,part=self:predicted(best,best.Part)
+            best.Point,best.Part=point,part
         end
         return best
     end
@@ -7130,7 +7347,8 @@ return function(R)
         if farm and (not target.NPC or target.Distance>math.max(60,st.farmDistance*2)) then fire=false end
         if st.trigger and not st.autoCombat and not farm and not st.silent and not taskFight and not autoWallHit then
             local cam=S.Workspace.CurrentCamera
-            local aim=target.Point-cam.CFrame.Position
+            local raw=target.Part and target.Part.Position or target.Point
+            local aim=raw-cam.CFrame.Position
             if aim.Magnitude>0.1 and math.deg(math.acos(math.clamp(cam.CFrame.LookVector:Dot(aim.Unit),-1,1)))>1.5 then fire=false end
         end
         local gun=R:gunDefinition()
@@ -7318,6 +7536,60 @@ return function(R)
         text.TextColor3=color
         text.Text=string.format("穿透 %d 层 · 基础估伤 %.1f%s",result.Walls,result.Damage,result.Reached and "" or " · 遮挡")
     end,{"wallPreview"})
+    -- Instant bullet resolution ("bullet teleport"). The native Bullets module
+    -- stores local bullets in a list captured as an upvalue of Bullets.Fire/Step
+    -- and walks each bullet along its Ballistics path on Heartbeat. Setting the
+    -- built-in `Carry` fast-forward makes the next step resolve the whole path
+    -- at once, so the hit claim is sent against the pose rendered right now
+    -- (no movement lead needed). The server still validates the claim: a target
+    -- behind cover is rejected server-side, as with any native shot.
+    local function bulletList(bullets)
+        if type(debug.getupvalues)~="function" or type(bullets)~="table" or type(bullets.Fire)~="function" then return nil end
+        local ok,values=pcall(debug.getupvalues,bullets.Fire)
+        if not ok or type(values)~="table" then return nil end
+        local cached=R.teleportList
+        if cached and cached.Function==bullets.Fire then
+            for _,value in pairs(values) do
+                if value==cached.List then return cached.List end
+            end
+            R.teleportList=nil
+        end
+        for _,value in pairs(values) do
+            if type(value)=="table" and #value>0 then
+                local record=value[1]
+                if type(record)=="table" and type(record.Path)=="table" and C.vector(record.Path.Origin)
+                    and C.finite(record.Duration) and C.finite(record.Time) then
+                    R.teleportList={Function=bullets.Fire,List=value}
+                    return value
+                end
+            end
+        end
+        return nil
+    end
+    R:every("combat/teleport",0.016,function()
+        if not R.settings.bulletTeleport or R:blocked() then
+            R.teleportList=nil
+            R.status.BulletTeleport=nil
+            return
+        end
+        local character=R.Player.Character
+        if not character then return end
+        local list=bulletList(R:module("Bullets"))
+        if not list then
+            R.status.BulletTeleport="等待本地子弹"
+            return
+        end
+        local advanced=0
+        for i=#list,1,-1 do
+            local bullet=list[i]
+            if type(bullet)=="table" and bullet.Shooter==character and not bullet.Expired
+                and C.finite(bullet.Duration) and C.finite(bullet.Time) and bullet.Time<bullet.Duration then
+                bullet.Carry=bullet.Duration
+                advanced+=1
+            end
+        end
+        R.status.BulletTeleport=string.format("已开启 · 本帧快进 %d 发",advanced)
+    end,{"bulletTeleport"})
 end
 
 end)()
@@ -8566,7 +8838,9 @@ return function(R,labels)
             local gun=R:gunDefinition()
             if not gun then return "等待持枪" end
             local rate=R.Core.finite(gun.FireRate) and gun.FireRate or 0
-            return string.format("%s · %s\n射速 %.2f 发/秒",tostring(gun.Item or "枪械"),tostring(gun.Mode or "未知模式"),rate)
+            local text=string.format("%s · %s\n射速 %.2f 发/秒",tostring(gun.Item or "枪械"),tostring(gun.Mode or "未知模式"),rate)
+            if status.BulletTeleport then text..="\n子弹传送："..tostring(status.BulletTeleport) end
+            return text
         end,"枪械状态不可用")
         frame.speed=read("speed",function()
             local text=tostring(status.SuperSpeed or "适配已关闭")
@@ -10781,6 +11055,9 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"range","目标距离",50,1500)
     slider(left,"smooth","自瞄跟随速度",1,35)
     toggle(left,"prediction","移动与弹道下坠预判")
+    toggle(left,"bulletTeleport","子弹传送（本地子弹即时结算）")
+    left:AddLabel("预判按每把枪的弹速 / 重力 / 射程求解拦截点，发射器按游戏投掷物飞行模型计算；空中目标计入重力。",true)
+    left:AddLabel("子弹传送让本地子弹跳过飞行、按当前目标姿态立刻结算；仍会被服务端遮挡校验拒绝，能否被接受未实测。",true)
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
     left:AddLabel("仅当弹道可穿透墙体并到达目标时生效；需持枪，可与静默瞄准 / 自瞄 / 自动扳机叠加；穿透参数取自当前武器。",true)
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
@@ -11089,11 +11366,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.9.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.10.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,showFov=true,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,showFov=true,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -11122,7 +11399,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if R.running then R.pause=true;if R.releaseInputs then pcall(R.releaseInputs,R) end end
     end,task,uiContext)
     R.status.UIContext=uiContext.mode
-    local paths={Action="Client/ActionHandler",Aim="Client/Aim",AimProvider="Gameplay/Aim/AimProvider",Guns="Client/Guns",GunDefs="Gameplay/Weapons/Guns",
+    local paths={Action="Client/ActionHandler",Aim="Client/Aim",AimProvider="Gameplay/Aim/AimProvider",Guns="Client/Guns",GunDefs="Gameplay/Weapons/Guns",GunPresentation="Gameplay/Weapons/GunPresentation",
         Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",
         MeleeClient="Client/Melee",MeleeRules="Gameplay/Combat/Melee",
         SuperPunchRules="Gameplay/Combat/SuperPunch",
@@ -11276,7 +11553,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if ok and core then return core end
         return self.Player:FindFirstChildOfClass("PlayerGui")
     end
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel","powerPanel","powerHud","teleportPreview"}
