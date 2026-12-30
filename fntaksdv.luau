@@ -51,8 +51,8 @@ end
 log("PlaceId = " .. tostring(game.PlaceId) .. ", JobId = " .. tostring(game.JobId))
 log("script = " .. tostring(script) .. ", getgenv 可用 = " .. tostring(type(getgenv) == "function"))
 if type(isourthread) == "function" then
-    local ok, val = pcall(isourthread)
-    log("入口线程 isourthread(): ok=" .. tostring(ok) .. " val=" .. tostring(val))
+    local ok, val = pcall(isourthread, coroutine.running())
+    log("入口线程 isourthread(thread): ok=" .. tostring(ok) .. " val=" .. tostring(val))
 end
 
 -- 2. UNC / Potassium 函数能力清单（只检查存在性，不执行危险操作） -----------
@@ -174,13 +174,43 @@ local function testRead(container, label)
     if ok then return "通过" end
     return "失败:" .. errShort(err)
 end
-local function probeLine()
-    return table.concat({
+local function testRich(target, label)
+    if not target then return label .. "=无容器" end
+    local ok, err = pcall(function()
+        local folder = track(Instance.new("Folder"))
+        folder.Name = "PotTestFolder"
+        folder.Parent = target
+        local hl = track(Instance.new("Highlight"))
+        hl.Name = "PotTestHL"
+        hl.Parent = folder
+        local part = track(Instance.new("Part"))
+        part.Anchored = true
+        part.CanCollide = false
+        part.Transparency = 1
+        part.Parent = workspace.CurrentCamera
+        hl.Adornee = part
+        local sg = track(Instance.new("ScreenGui"))
+        sg.Parent = target
+        local f = track(Instance.new("Frame"))
+        f.Parent = sg
+        local st = track(Instance.new("UIStroke"))
+        st.Parent = f
+        folder:Destroy()
+        part:Destroy()
+        sg:Destroy()
+    end)
+    if ok then return label .. "=通过" end
+    return label .. "=失败:" .. errShort(err)
+end
+local function probeLine(rich)
+    local items = {
         "读HUI=" .. testRead(HUI, "HUI"),
         "写HUI=" .. testCreateIn(HUI, "HUI"),
         "写CoreGui=" .. testCreateIn(CoreGui, "CoreGui"),
         "写PlayerGui=" .. testCreateIn(PlayerGui, "PlayerGui"),
-    }, " | ")
+    }
+    if rich then items[#items + 1] = testRich(HUI, "HL/Folder/Stroke->HUI") end
+    return table.concat(items, " | ")
 end
 
 -- 在一个上下文里依次测试：原样身份、写入口身份、写 7、写 8，每次都恢复原身份。
@@ -188,9 +218,9 @@ local function probeContext(name)
     local threadStr = tostring(coroutine.running())
     local beforeId = readMainIdentity()
     local own = "n/a"
-    if type(isourthread) == "function" then local ok, v = pcall(isourthread); if ok then own = tostring(v) end end
+    if type(isourthread) == "function" then local ok, v = pcall(isourthread, coroutine.running()); if ok then own = tostring(v) end end
     log("【" .. name .. "】thread=" .. threadStr .. " isourthread=" .. own .. " 初始身份: " .. readIdentities())
-    log("  [原样(不改身份)] " .. probeLine())
+    log("  [原样(不改身份)] " .. probeLine(true))
     local candidates = {}
     local seen = {}
     local function addCand(v, label)
@@ -308,12 +338,50 @@ do
 end
 
 -- 5. 协程工厂跨线程 resume 测试（模拟常驻 GUI 工作线程方案） ------------------
+-- I2: task.defer / task.delay / RenderStepped / 手动降身份 测试
+do
+    local finished = false
+    task.defer(function()
+        probeContext("I2a. task.defer 回调线程")
+        finished = true
+    end)
+    waitFlag(function() return finished end, "task.defer")
+end
+do
+    local finished = false
+    task.delay(0.05, function()
+        probeContext("I2b. task.delay 回调线程（定时唤醒后）")
+        finished = true
+    end)
+    waitFlag(function() return finished end, "task.delay")
+end
+do
+    local RunService = game:GetService("RunService")
+    local finished = false
+    local c
+    c = RunService.RenderStepped:Connect(function()
+        c:Disconnect()
+        probeContext("I2c. RunService.RenderStepped 回调线程")
+        finished = true
+    end)
+    waitFlag(function() return finished end, "RenderStepped")
+end
+do
+    local base = readMainIdentity()
+    log("【K. 手动 setthreadidentity 模拟身份被外部修改（2 / 0 再改回）】")
+    writeIdentity(2)
+    log("  [写2后 回读=" .. tostring(readMainIdentity()) .. "] " .. probeLine(true))
+    writeIdentity(0)
+    log("  [写0后 回读=" .. tostring(readMainIdentity()) .. "] " .. probeLine(false))
+    writeIdentity(base)
+    log("  [改回(" .. tostring(base) .. ")后 回读=" .. tostring(readMainIdentity()) .. "] " .. probeLine(true))
+end
+
 section("5. 常驻协程工厂（创建在入口线程，之后从不同线程 resume）")
 local function testFactory(modelName, resumeFrom)
-    local jobs = {}
-    local worker = coroutine.create(function()
-        while true do
-            local job = coroutine.yield()
+    local worker = coroutine.create(function(firstJob)
+        local job = firstJob
+        while job do
             job.Result = table.pack(pcall(function()
                 local before = readMainIdentity()
                 local raw = testCreateIn(HUI, "HUI")
@@ -327,10 +395,10 @@ local function testFactory(modelName, resumeFrom)
                 return {Before = before, Raw = raw, Entry = afterEntry, I7 = after7}
             end))
             job.Done = true
+            job = coroutine.yield()
         end
     end)
     local job = {}
-    jobs[#jobs + 1] = job
     local finished = false
     local function dispatch()
         local ok, err = coroutine.resume(worker, job)
@@ -378,6 +446,60 @@ end
 section("5b. 入口线程经历多次 task.wait 后")
 for _ = 1, 5 do task.wait(0.02) end
 probeContext("J. 入口线程经过 5 次 task.wait 后")
+
+-- 6b. require 游戏模块前后线程能力 & 读取正在运行的 832 脚本状态 ----------------
+section("6b. require 模块与 832 运行时状态")
+do
+    local rs = game:GetService("ReplicatedStorage")
+    local shared = rs:FindFirstChild("Shared")
+    local comp = shared and shared:FindFirstChild("Components")
+    local target = comp and comp:FindFirstChild("Gameplay")
+    target = target and target:FindFirstChild("Weapons")
+    target = target and target:FindFirstChild("Ballistics")
+    if target and target:IsA("ModuleScript") then
+        local info = {}
+        local co2 = coroutine.create(function()
+            info.idBefore = readMainIdentity()
+            info.writeBefore = testCreateIn(HUI, "HUI")
+            info.ok = pcall(require, target)
+            info.idAfter = readMainIdentity()
+            info.writeAfter = testCreateIn(HUI, "HUI")
+            writeIdentity(ENTRY_ID)
+            info.writeReset = testCreateIn(HUI, "HUI")
+        end)
+        coroutine.resume(co2)
+        info.selfAfter = testCreateIn(HUI, "HUI")
+        info.entryIdNow = readMainIdentity()
+        log(string.format("require(Ballistics) 实测: 子协程 require前 身份=%s 写HUI=%s | require后(ok=%s) 身份=%s 写HUI=%s 重写入口后写HUI=%s | 外部入口线程 身份=%s 写HUI=%s",
+            tostring(info.idBefore), tostring(info.writeBefore), tostring(info.ok), tostring(info.idAfter), tostring(info.writeAfter),
+            tostring(info.writeReset), tostring(info.entryIdNow), tostring(info.selfAfter)))
+    else
+        log("未找到 Gameplay/Weapons/Ballistics 模块，跳过 require 测试")
+    end
+end
+do
+    local env = getgenv and getgenv() or _G
+    local r832 = type(env) == "table" and env.__Place83200528182906Obs
+    if type(r832) == "table" then
+        log("检测到已加载的 832 运行时: running=" .. tostring(r832.running) .. " version=" .. tostring(r832.version) .. " esp=" .. tostring(r832.settings and r832.settings.esp) .. " loopRunning=" .. tostring(r832.loopRunning))
+        if type(r832.uiContext) == "table" and type(r832.uiContext.snapshot) == "function" then
+            local ok, snap = pcall(r832.uiContext.snapshot, r832.uiContext)
+            if ok and type(snap) == "table" then
+                log("  uiContext: entry=" .. tostring(snap.entry) .. " mode=" .. tostring(snap.mode)
+                    .. " enters=" .. tostring(snap.enters) .. " enterFailures=" .. tostring(snap.enterFailures)
+                    .. " accessFailures=" .. tostring(snap.accessFailures) .. " lastError=" .. tostring(snap.lastError))
+            end
+        end
+        if type(r832.issues) == "table" then
+            for k, v in pairs(r832.issues) do
+                log("  issues[" .. tostring(k) .. "] = " .. errShort(v))
+            end
+        end
+        log("  worldGui.Parent=" .. tostring(r832.worldGui and r832.worldGui.Parent) .. " actorSlots=" .. tostring(type(r832.actorSlots) == "table" and #r832.actorSlots or 0) .. " espDrawn=" .. tostring(r832.espDrawn))
+    else
+        log("未检测到正在运行的 832 脚本。若要诊断 ESP 自动关闭：先运行 832 并开启 ESP 复现关闭，再运行本脚本（第 6b 节会读出脚本内部记录）。")
+    end
+end
 
 -- 6. 清理与汇总 ------------------------------------------------------------
 section("6. 清理与汇总")
