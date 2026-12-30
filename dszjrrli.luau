@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.15.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.16.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7287,7 +7287,7 @@ return function(R)
         if R:blocked() then R:restoreSilentBulletHooks();R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.muzzlePeek or st.muzzleExtend or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
         if st.ragebot then
             R.ragebotTarget=R:selectRageTarget()
@@ -7297,7 +7297,7 @@ return function(R)
         local silentWantsBullet=(st.silent or st.ragebot) and st.silentMode=="改子弹"
         if st.tk or st.laser or R.advAimEnabled or ((st.silent or st.ragebot) and not silentWantsBullet) then R:installAim() else R.ledger:restore("aim") end
         if silentWantsBullet then R:installSilentBulletHooks() else R:restoreSilentBulletHooks() end
-    end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","tasks"})
+    end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","muzzleExtend","muzzlePeek","tasks"})
     R:every("combat/gun",0.2,function()
         local st=R.settings
         if not st.weaponMods and not st.fullAuto and not st.infiniteAmmo then R.ledger:restore("gun");R.gunPatchState=nil;return end
@@ -7758,6 +7758,10 @@ return function(R)
         return nil
     end
     R:every("combat/teleport",0.016,function()
+        if R.settings.bulletTeleport and R.settings.bulletTeleportMode~="改包传送" then
+            R:restoreTeleportHooks();R.teleportList=nil
+            return
+        end
         if not R.settings.bulletTeleport or R:blocked() then
             R:restoreTeleportHooks()
             R.teleportList=nil
@@ -8189,6 +8193,254 @@ return function(R)
             R.status.Ragebot="范围内无可锁目标"
         end
     end,{"ragebot"})
+
+    -- Physical muzzle controller: offset the local GunPresentation.GetMuzzle
+    -- result so native FireOne computes O, D, Shot and Hit claims from that muzzle.
+    -- Native guards still apply (Walled pulls back if body->muzzle is blocked;
+    -- ShotOrigin.Pick only uses muzzle when muzzle->aim is clear).
+    local function muzzleLength(v) return math.sqrt(v.X*v.X+v.Y*v.Y+v.Z*v.Z) end
+    local function muzzleUnit(v,fallback)
+        local m=v and muzzleLength(v) or 0
+        if m<1e-5 then return fallback end
+        return v*(1/m)
+    end
+    local function muzzleHorizontalAxes(look)
+        local fwd=muzzleUnit(Vector3.new(look.X,0,look.Z),Vector3.new(0,0,-1))
+        local right=Vector3.new(-fwd.Z,0,fwd.X)
+        return fwd,right,Vector3.new(0,1,0)
+    end
+    local function muzzleClampExtension(M,bodyPos,dir,wantDist,clearFn)
+        if not (C.vector(M) and C.vector(bodyPos) and C.vector(dir)) or not C.finite(wantDist) or wantDist<=0 then return 0,false end
+        local u=muzzleUnit(dir,nil);if not u then return 0,false end
+        local steps=24
+        for i=steps,1,-1 do
+            local t=wantDist*(i/steps)
+            if clearFn(bodyPos,M+u*t,nil) then return t,i<steps end
+        end
+        return 0,true
+    end
+    local PEEK_SHAPES={
+        {0,1,0},{0,-1,0},{0.5,1,0},{0.5,-1,0},{0,0,1},
+        {0.5,0,0.8},{0.5,0,-0.8},{0.6,1,0.4},{0.6,-1,0.4},
+        {0.6,1,-0.4},{0.6,-1,-0.4},{1,0.8,0},{1,-0.8,0},
+    }
+    local function muzzlePickPeek(M,bodyPos,headPos,aimPoint,maxDist,look,clearFn,allowModel)
+        if not (C.vector(M) and C.vector(bodyPos) and C.vector(aimPoint)) or not C.finite(maxDist) or maxDist<=0 then return nil end
+        local fwd,right,up=muzzleHorizontalAxes(C.vector(look) and look or Vector3.new(0,0,-1))
+        local best,bestScore=nil,nil
+        for _,scale in ipairs({0.55,0.8,1}) do
+            local radius=maxDist*scale
+            for _,shape in ipairs(PEEK_SHAPES) do
+                local offset=muzzleUnit(fwd*shape[1]+right*shape[2]+up*shape[3],nil)
+                if offset then
+                    local vecOff=offset*radius
+                    local pos=M+vecOff
+                    if clearFn(bodyPos,pos,nil) and clearFn(pos,aimPoint,allowModel) then
+                        local headHidden=headPos~=nil and not clearFn(aimPoint,headPos,nil)
+                        local score=radius+(headHidden and 0 or 4)
+                        if not bestScore or score<bestScore-1e-4 then
+                            best={Position=pos,Offset=vecOff,Distance=radius,HeadHidden=headHidden==true}
+                            bestScore=score
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local function muzzlePickClose(M,bodyPos,targetPoint,closeDist,maxReach,clearFn,allowModel)
+        if not (C.vector(M) and C.vector(bodyPos) and C.vector(targetPoint)) then return nil end
+        if not (C.finite(closeDist) and C.finite(maxReach)) or closeDist<=0 or maxReach<=0 then return nil end
+        local awayX,awayZ=M.X-targetPoint.X,M.Z-targetPoint.Z
+        local baseAngle=(awayX*awayX+awayZ*awayZ)>1e-4 and math.atan2(awayZ,awayX) or 0
+        local best,bestScore=nil,nil
+        for _,rScale in ipairs({1,0.7}) do
+            local r=closeDist*rScale
+            for k=0,15 do
+                local angle=baseAngle+k*math.pi/8
+                local lift=(k%2==0) and 0.35 or -0.2
+                local pos=targetPoint+Vector3.new(math.cos(angle)*r,lift,math.sin(angle)*r)
+                local fromBody=muzzleLength(pos-bodyPos)
+                if fromBody<=maxReach then
+                    local distT=muzzleLength(pos-targetPoint)
+                    if distT>=0.6 and clearFn(bodyPos,pos,nil) and clearFn(pos,targetPoint,allowModel) then
+                        local score=muzzleLength(pos-M)+math.abs(distT-closeDist)*1.5
+                        if not bestScore or score<bestScore-1e-4 then
+                            best={Position=pos,Offset=pos-M,DistanceToTarget=distT,DistanceFromRoot=fromBody}
+                            bestScore=score
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    R.muzzlePure={clampExtension=muzzleClampExtension,pickPeekSpot=muzzlePickPeek,pickCloseSpot=muzzlePickClose}
+    local function muzzleSourceActive(st,source)
+        if source=="peek" then return st.muzzlePeek==true end
+        if source=="extend" then return st.muzzleExtend==true end
+        if source=="teleport" then return st.bulletTeleport==true and st.bulletTeleportMode=="枪口贴近" end
+        return false
+    end
+    function R:installMuzzleHooks()
+        local presentation=self:module("GunPresentation")
+        if type(presentation)~="table" or type(presentation.GetMuzzle)~="function" then return false end
+        if self.ledger.Groups.muzzle then
+            if self.muzzlePatchedModule==presentation then
+                assert(self.ledger:owned("muzzle"),"枪口挂钩所有权改变")
+                return true
+            end
+            self.ledger:restore("muzzle")
+        end
+        local nativeGet=presentation.GetMuzzle
+        local ok,message=pcall(function()
+            R:patch("muzzle",presentation,"GetMuzzle",function(a1,a2)
+                local rig=(a1==presentation) and a2 or a1
+                local got,base=pcall(nativeGet,rig)
+                if not got then return nativeGet(rig) end
+                local shift=R.muzzleShift
+                if shift and base~=nil and C.vector(shift.Offset) and shift.Character==R.Player.Character and rig==shift.Character
+                    and os.clock()-shift.At<0.35 and not R:blocked() and muzzleSourceActive(R.settings,shift.Source) then
+                    return base+shift.Offset
+                end
+                return base
+            end)
+        end)
+        if not ok then
+            self.ledger:restore("muzzle")
+            self:issue("muzzle",message)
+            return false
+        end
+        self.muzzleNativeGet=nativeGet
+        self.muzzlePatchedModule=presentation
+        return true
+    end
+    function R:restoreMuzzleHooks()
+        self.muzzleShift=nil
+        if not self.ledger.Groups.muzzle then return true end
+        local ok=self.ledger:restore("muzzle")
+        if ok then self.muzzleNativeGet=nil end
+        return ok
+    end
+    local function makeMuzzleClearer(character)
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        local camera=S.Workspace.CurrentCamera
+        local ignore={}
+        if character then ignore[#ignore+1]=character end
+        if camera then ignore[#ignore+1]=camera end
+        params.FilterDescendantsInstances=ignore
+        return function(from,to,allowModel)
+            if not (C.vector(from) and C.vector(to)) then return false end
+            local delta=to-from
+            if muzzleLength(delta)<0.02 then return true end
+            local ok,hit=pcall(function()return S.Workspace:Raycast(from,delta,params)end)
+            if not ok then return false end
+            if not hit then return true end
+            if allowModel and hit.Instance then
+                local cOk,isDesc=pcall(function()return hit.Instance:IsDescendantOf(allowModel)end)
+                if cOk and isDesc then return true end
+            end
+            return false
+        end
+    end
+    R:every("combat/muzzle",0.08,function()
+        local st=R.settings
+        local wantPeek=st.muzzlePeek==true
+        local wantExtend=st.muzzleExtend==true
+        local wantClose=st.bulletTeleport==true and st.bulletTeleportMode=="枪口贴近"
+        if not (wantPeek or wantExtend or wantClose) or R:blocked() then
+            R.muzzleShift=nil
+            R:restoreMuzzleHooks()
+            R.status.Muzzle=nil
+            if not st.bulletTeleport then R.status.BulletTeleport=nil end
+            return
+        end
+        local character,_,root=R:body()
+        if not character or not root then
+            R.muzzleShift=nil;R:restoreMuzzleHooks();R.status.Muzzle="角色未就绪";return
+        end
+        local presentation=R:module("GunPresentation")
+        if type(presentation)~="table" or type(presentation.GetMuzzle)~="function" then
+            R.muzzleShift=nil;R:restoreMuzzleHooks();R.status.Muzzle="等待枪口模块";return
+        end
+        local nativeGet=(R.muzzlePatchedModule==presentation and R.muzzleNativeGet) or presentation.GetMuzzle
+        local okBase,baseMuzzle=pcall(nativeGet,character)
+        if not okBase or not C.vector(baseMuzzle) then
+            baseMuzzle=root.Position+Vector3.new(0,1.5,0)
+        end
+        local bodyPart=character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso") or root
+        local bodyPos=(bodyPart and C.vector(bodyPart.Position)) and bodyPart.Position or root.Position
+        local headPart=character:FindFirstChild("Head")
+        local headPos=(headPart and C.vector(headPart.Position)) and headPart.Position or (root.Position+Vector3.new(0,1.6,0))
+        local cam=S.Workspace.CurrentCamera
+        local camCF=cam and cam.CFrame
+        local lookUnit=muzzleUnit((camCF and C.vector(camCF.LookVector)) and camCF.LookVector or Vector3.new(0,0,-1),Vector3.new(0,0,-1))
+        local clear=makeMuzzleClearer(character)
+        local entry=(st.ragebot and R.ragebotTarget) or R.target
+        if entry and entry.Humanoid and (entry.Humanoid.Health or 1)<=0 then entry=nil end
+        local aimTarget=entry and (C.vector(entry.Point) and entry.Point or (entry.Part and C.vector(entry.Part.Position) and entry.Part.Position)) or nil
+        local allowModel=entry and entry.Model or nil
+        if not aimTarget and wantPeek then
+            local provider=R:module("AimProvider")
+            if type(provider)=="table" and type(provider.GetAimPoint)=="function" then
+                local ok,p1=pcall(provider.GetAimPoint)
+                if ok and C.vector(p1) then aimTarget=p1 end
+            end
+        end
+        local applied=nil
+        if wantPeek then
+            local spot=aimTarget and muzzlePickPeek(baseMuzzle,bodyPos,headPos,aimTarget,st.muzzlePeekDist,lookUnit,clear,allowModel) or nil
+            if spot then
+                applied={Offset=spot.Offset,Source="peek"}
+                R.status.Muzzle=string.format("已探枪伸出 %.1f 格（%s）",spot.Distance,spot.HeadHidden and "头胸未暴露" or "注意头胸暴露")
+            elseif not (wantExtend or wantClose) then
+                R.status.Muzzle="未找到安全探枪点 · 保持原位"
+            end
+        end
+        if not applied and wantClose then
+            local gun=R:gunDefinition()
+            if not bulletTeleportable(gun) then
+                R.status.BulletTeleport="枪口贴近：当前武器类型不支持（仅非爆炸实弹）"
+            else
+                local closeAim=aimTarget
+                if not closeAim then
+                    local camPos=(camCF and C.vector(camCF.Position)) and camCF.Position or bodyPos
+                    local delta=lookUnit*120
+                    local p=RaycastParams.new()
+                    local hitOk,hit=pcall(function()return S.Workspace:Raycast(camPos,delta,p)end)
+                    if hitOk and hit and C.vector(hit.Position) then closeAim=hit.Position else closeAim=camPos+delta end
+                end
+                local spot=closeAim and muzzlePickClose(baseMuzzle,bodyPos,closeAim,st.bulletTeleportCloseDist,st.bulletTeleportReach,clear,allowModel) or nil
+                if spot then
+                    applied={Offset=spot.Offset,Source="teleport"}
+                    R.status.BulletTeleport=string.format("枪口贴近模式 · 距目标 %.1f 格 · 离身 %.1f 格",spot.DistanceToTarget,spot.DistanceFromRoot)
+                else
+                    R.status.BulletTeleport="枪口贴近：当前掩体或离身距离内无可用枪口位"
+                end
+            end
+        end
+        if not applied and wantExtend then
+            local t,clamped=muzzleClampExtension(baseMuzzle,bodyPos,lookUnit,st.muzzleExtendDist,clear)
+            if t>0.01 then
+                applied={Offset=lookUnit*t,Source="extend"}
+                if clamped then
+                    R.status.Muzzle=string.format("枪管前伸 %.1f / %.1f 格（原生卡墙截断）",t,st.muzzleExtendDist)
+                else
+                    R.status.Muzzle=string.format("枪管前伸 %.1f 格",t)
+                end
+            else
+                R.status.Muzzle="枪管前伸被原生卡墙截断 · 保持原位"
+            end
+        end
+        if applied then
+            R.muzzleShift={Offset=applied.Offset,Source=applied.Source,Character=character,At=os.clock()}
+            R:installMuzzleHooks()
+        else
+            R.muzzleShift=nil
+            R:restoreMuzzleHooks()
+        end
+    end,{"muzzleExtend","muzzlePeek","bulletTeleport"})
 end
 
 end)()
@@ -9264,6 +9516,7 @@ return function(R,labels)
             local rate=R.Core.finite(gun.FireRate) and gun.FireRate or 0
             local text=string.format("%s · %s\n射速 %.2f 发/秒",tostring(gun.Item or "枪械"),tostring(gun.Mode or "未知模式"),rate)
             if status.BulletTeleport then text..="\n子弹传送："..tostring(status.BulletTeleport) end
+            if status.Muzzle then text..="\n伸枪："..tostring(status.Muzzle) end
             if status.BulletRay then text..="\n子弹射线："..tostring(status.BulletRay) end
             if status.Ragebot then text..="\nRagebot："..tostring(status.Ragebot) end
             return text
@@ -11158,7 +11411,10 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"range","目标距离",50,1500)
     slider(left,"smooth","自瞄跟随速度",1,35)
     toggle(left,"prediction","移动与弹道下坠预判")
-    toggle(left,"bulletTeleport","子弹传送（开火起点写到目标前）")
+    toggle(left,"bulletTeleport","子弹传送（近点伸枪 / 改包）")
+    dropdown(left,"bulletTeleportMode","子弹传送方式",{"枪口贴近","改包传送"})
+    slider(left,"bulletTeleportCloseDist","枪口贴近目标距离",1,5,1)
+    slider(left,"bulletTeleportReach","枪口贴近离身最大距离",3,30,0)
     toggle(left,"bulletRay","子弹射线（3D 炫彩渐变）")
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
@@ -11183,6 +11439,11 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"ragebotVisibleFirst","优先攻击无遮挡目标")
     toggle(left,"ragebotLaunchers","允许发射器自动开火")
     toggle(left,"ragebotStream","允许喷火器持续开火")
+    right=tabs["瞄准"]:AddRightGroupbox("8 · 伸枪 / 只露枪")
+    toggle(right,"muzzleExtend","枪管延伸（沿准星前推枪口）")
+    slider(right,"muzzleExtendDist","枪管前伸距离",0,8,1)
+    toggle(right,"muzzlePeek","自动探枪（只露枪不露头）")
+    slider(right,"muzzlePeekDist","探枪最大伸出距离",0.5,6,1)
     left=tabs["枪械"]:AddLeftGroupbox("4 · 枪械强化")
     toggle(left,"weaponMods","启用枪械参数")
     toggle(left,"fullAuto","全枪自动")
@@ -11425,11 +11686,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.15.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=12,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -11651,8 +11912,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"}
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel"}
@@ -11667,7 +11928,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","ray","silentBullet"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","ray","silentBullet"}) do self.ledger:restore(group) end
+        self.muzzleShift=nil;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
