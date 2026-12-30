@@ -1,5 +1,5 @@
 local AsterUI = {
-Version = "4.0.0",
+Version = "4.0.1",
 Windows = {},
 ContainerKind = "unknown",
 Theme = {
@@ -69,6 +69,18 @@ if parent then
 object.Parent = parent
 end
 return object
+end
+local function getSignal(object, name)
+if object == nil then return nil end
+local ok, sig = pcall(function() return object[name] end)
+if ok and sig ~= nil then return sig end
+return nil
+end
+local function getChangedSignal(object, propertyName)
+if object == nil then return nil end
+local ok, sig = pcall(function() return object:GetPropertyChangedSignal(propertyName) end)
+if ok and sig ~= nil then return sig end
+return nil
 end
 local function corner(parent, radius)
 local r = type(radius) == "number" and radius or 10
@@ -490,11 +502,11 @@ BorderSizePixel = 0,
 }, row)
 local rowState = { Pinned = false }
 self._RowStates[row] = rowState
-self:Connect(row.MouseEnter, function()
+self:Connect(getSignal(row, "MouseEnter"), function()
 self:_Tween(row, 0.12, { BackgroundTransparency = 0.15 })
 accentBar.Visible = true
 end)
-self:Connect(row.MouseLeave, function()
+self:Connect(getSignal(row, "MouseLeave"), function()
 self:_Tween(row, 0.15, { BackgroundTransparency = rowState.Pinned and 0.42 or 0.62 })
 accentBar.Visible = rowState.Pinned
 end)
@@ -541,17 +553,17 @@ local bar1 = bar(arrow, 7, 2, 6, 8, theme.Accent, 45)
 local bar2 = bar(arrow, 7, 2, 10.5, 12.5, theme.Accent, -45)
 bar1.ZIndex = 3
 bar2.ZIndex = 3
-self:Connect(button.MouseEnter, function()
+self:Connect(getSignal(button, "MouseEnter"), function()
 self:_Tween(button, 0.12, { BackgroundTransparency = 0 })
 bStroke.Color = theme.AccentSoft
 bStroke.Transparency = 0.2
 end)
-self:Connect(button.MouseLeave, function()
+self:Connect(getSignal(button, "MouseLeave"), function()
 self:_Tween(button, 0.15, { BackgroundTransparency = 0.25 })
 bStroke.Color = theme.RingLine
 bStroke.Transparency = 0.2
 end)
-self:Connect(button.MouseButton1Click, function()
+self:Connect(getSignal(button, "MouseButton1Click"), function()
 bStroke.Color = theme.Accent
 task.delay(0.2, function()
 if not self.Destroyed and button.Parent then
@@ -641,7 +653,7 @@ local initial = self.State[key]
 if initial == nil then initial = value end
 self.Configs.Default[key] = value
 self:Set(key, initial, { Silent = true })
-self:Connect(track.MouseButton1Click, function()
+self:Connect(getSignal(track, "MouseButton1Click"), function()
 self:Set(key, not value)
 end)
 local control = {
@@ -753,18 +765,18 @@ local width = math.max(1, track.AbsoluteSize.X)
 local ratio = clamp((x - track.AbsolutePosition.X) / width, 0, 1)
 self:Set(key, minimum + (maximum - minimum) * ratio)
 end
-self:Connect(hit.InputBegan, function(input)
+self:Connect(getSignal(hit, "InputBegan"), function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 then
 dragging = true
 dragTo(input.Position.X)
 end
 end)
-self:Connect(UserInputService.InputChanged, function(input)
+self:Connect(getSignal(UserInputService, "InputChanged"), function(input)
 if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
 dragTo(input.Position.X)
 end
 end)
-self:Connect(UserInputService.InputEnded, function(input)
+self:Connect(getSignal(UserInputService, "InputEnded"), function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 then
 dragging = false
 end
@@ -836,7 +848,7 @@ ZIndex = 32,
 }, list)
 corner(option, 7)
 padding(option, 10, 8, 0, 0)
-self:Connect(option.MouseButton1Click, function()
+self:Connect(getSignal(option, "MouseButton1Click"), function()
 self:_CloseDropdownPopup()
 onPick(item)
 end)
@@ -906,7 +918,7 @@ local initial = self.State[key]
 if initial == nil then initial = selected end
 self.Configs.Default[key] = selected
 self:Set(key, initial, { Silent = true })
-self:Connect(button.MouseButton1Click, function()
+self:Connect(getSignal(button, "MouseButton1Click"), function()
 if self.DropdownOwner == button and self.DropdownPopup.Visible then
 self:_CloseDropdownPopup()
 return
@@ -996,7 +1008,7 @@ local initial = self.State[key]
 if initial == nil then initial = current end
 self.Configs.Default[key] = current
 self:Set(key, initial, { Silent = true })
-self:Connect(button.MouseButton1Click, function()
+self:Connect(getSignal(button, "MouseButton1Click"), function()
 if listening then
 stopListen()
 return
@@ -1010,7 +1022,7 @@ self.ActiveKeybindStop = stopListen
 button.Text = "按任意键..."
 kbStroke.Color = theme.Corona
 kbStroke.Thickness = 1.5
-listenConnection = self:Connect(UserInputService.InputBegan, function(input)
+listenConnection = self:Connect(getSignal(UserInputService, "InputBegan"), function(input)
 if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 local focused = nil
 pcall(function() focused = UserInputService:GetFocusedTextBox() end)
@@ -1071,16 +1083,16 @@ local initial = self.State[key]
 if initial == nil then initial = (defaultText or "") end
 self.Configs.Default[key] = (defaultText or "")
 self:Set(key, initial, { Silent = true })
-self:Connect(box:GetPropertyChangedSignal("Text"), function()
+self:Connect(getChangedSignal(box, "Text"), function()
 if box.Text ~= tostring(self.State[key] or "") then
 self:Set(key, box.Text)
 end
 end)
-self:Connect(box.FocusGained, function()
+self:Connect(getSignal(box, "FocusGained"), function()
 boxStroke.Color = theme.Corona
 boxStroke.Transparency = 0
 end)
-self:Connect(box.FocusLost, function()
+self:Connect(getSignal(box, "FocusLost"), function()
 boxStroke.Color = theme.RingLine
 boxStroke.Transparency = 0.2
 end)
@@ -1240,7 +1252,7 @@ NodeDiamond = diamond,
 Content = content,
 HeaderLabel = headerLabel,
 }
-self.Window:Connect(header.MouseButton1Click, function()
+self.Window:Connect(getSignal(header, "MouseButton1Click"), function()
 content.Visible = not content.Visible
 collapseArrow.Rotation = content.Visible and 0 or -90
 end)
@@ -1382,8 +1394,8 @@ elseif type(builderResult) == "function" then
 safeCall(builderResult)
 end
 end
-window:Connect(refreshButton.MouseButton1Click, runRefresh)
-window:Connect(orbitButton.MouseButton1Click, function()
+window:Connect(getSignal(refreshButton, "MouseButton1Click"), runRefresh)
+window:Connect(getSignal(orbitButton, "MouseButton1Click"), function()
 if type(builderResult) == "table" and type(builderResult.ToggleAutoOrbit) == "function" then
 local enabled = builderResult.ToggleAutoOrbit()
 orbitButton.Text = enabled and "自转: 开" or "自转: 关"
@@ -1697,7 +1709,7 @@ TextSize = 11,
 TextColor3 = selectedRow and theme.Corona or theme.Muted,
 ZIndex = 44,
 }, button)
-self:Connect(button.MouseButton1Click, function()
+self:Connect(getSignal(button, "MouseButton1Click"), function()
 self:JumpToSearchResult(entry)
 end)
 end
@@ -1817,7 +1829,7 @@ ZIndex = 22,
 }, self.ConfigMenuList)
 corner(button, 8)
 padding(button, 12, 8, 0, 0)
-self:Connect(button.MouseButton1Click, function()
+self:Connect(getSignal(button, "MouseButton1Click"), function()
 self.ConfigMenu.Visible = false
 if item.IsDefault then
 self:SelectConfig("Default")
@@ -2147,8 +2159,8 @@ Font = Enum.Font.GothamBold,
 TextSize = 20,
 TextColor3 = theme.Text,
 }, window.Header)
-window:Connect(window.CloseButton.MouseEnter, function() window.CloseButton.TextColor3 = theme.Danger end)
-window:Connect(window.CloseButton.MouseLeave, function() window.CloseButton.TextColor3 = theme.Text end)
+window:Connect(getSignal(window.CloseButton, "MouseEnter"), function() window.CloseButton.TextColor3 = theme.Danger end)
+window:Connect(getSignal(window.CloseButton, "MouseLeave"), function() window.CloseButton.TextColor3 = theme.Text end)
 window.MinimizeButton = make("TextButton", {
 Name = "MinimizeButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2162,8 +2174,8 @@ Font = Enum.Font.GothamBold,
 TextSize = 20,
 TextColor3 = theme.Text,
 }, window.Header)
-window:Connect(window.MinimizeButton.MouseEnter, function() window.MinimizeButton.TextColor3 = theme.Corona end)
-window:Connect(window.MinimizeButton.MouseLeave, function() window.MinimizeButton.TextColor3 = theme.Text end)
+window:Connect(getSignal(window.MinimizeButton, "MouseEnter"), function() window.MinimizeButton.TextColor3 = theme.Corona end)
+window:Connect(getSignal(window.MinimizeButton, "MouseLeave"), function() window.MinimizeButton.TextColor3 = theme.Text end)
 window.SearchButton = make("TextButton", {
 Name = "SearchButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2207,8 +2219,8 @@ Font = Enum.Font.Code,
 TextSize = 11,
 TextColor3 = theme.Muted,
 }, window.SearchButton)
-window:Connect(window.SearchButton.MouseEnter, function() searchStroke.Color = theme.Corona end)
-window:Connect(window.SearchButton.MouseLeave, function() searchStroke.Color = theme.RingLine end)
+window:Connect(getSignal(window.SearchButton, "MouseEnter"), function() searchStroke.Color = theme.Corona end)
+window:Connect(getSignal(window.SearchButton, "MouseLeave"), function() searchStroke.Color = theme.RingLine end)
 window.ConfigButton = make("TextButton", {
 Name = "ConfigDropdownButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2297,7 +2309,7 @@ window.TabSlotStrokes[slot] = slotStroke
 window.TabSlotWidgets[slot] = { Holder = nil, Recolor = nil, Tab = nil }
 table.insert(window.TabButtons, tabButton)
 local capturedSlot = slot
-window:Connect(tabButton.MouseButton1Click, function()
+window:Connect(getSignal(tabButton, "MouseButton1Click"), function()
 local tab = window.Tabs[window.TabStart + capturedSlot - 1]
 if tab then window:SelectTab(tab) end
 end)
@@ -2568,47 +2580,47 @@ gradient(confirmButton, theme.Corona, theme.Solar, 15)
 window.ConfigModalCard = modalCard
 window.CancelConfigButton = cancelButton
 window.ConfirmConfigButton = confirmButton
-window:Connect(window.ConfigButton.MouseButton1Click, function()
+window:Connect(getSignal(window.ConfigButton, "MouseButton1Click"), function()
 window:ToggleConfigMenu()
 end)
-window:Connect(window.SearchButton.MouseButton1Click, function()
+window:Connect(getSignal(window.SearchButton, "MouseButton1Click"), function()
 window:ToggleSearch()
 end)
-window:Connect(window.SearchBox:GetPropertyChangedSignal("Text"), function()
+window:Connect(getChangedSignal(window.SearchBox, "Text"), function()
 if window.SearchPopup.Visible then
 window._SearchCursor = 1
 window:_RefreshSearchResults()
 end
 end)
-window:Connect(window.SearchBox.FocusLost, function(enterPressed)
+window:Connect(getSignal(window.SearchBox, "FocusLost"), function(enterPressed)
 if enterPressed and window.SearchPopup.Visible then
 window:_JumpActiveSearchResult()
 end
 end)
-window:Connect(window.CancelConfigButton.MouseButton1Click, function()
+window:Connect(getSignal(window.CancelConfigButton, "MouseButton1Click"), function()
 window:CloseConfigModal()
 end)
-window:Connect(window.ConfirmConfigButton.MouseButton1Click, function()
+window:Connect(getSignal(window.ConfirmConfigButton, "MouseButton1Click"), function()
 window:ConfirmNewConfig()
 end)
-window:Connect(window.ConfigInput.FocusLost, function(enterPressed)
+window:Connect(getSignal(window.ConfigInput, "FocusLost"), function(enterPressed)
 if enterPressed and window.ConfigModal.Visible then
 window:ConfirmNewConfig()
 end
 end)
-window:Connect(window.PrevButton.MouseButton1Click, function()
+window:Connect(getSignal(window.PrevButton, "MouseButton1Click"), function()
 window:PrevTab()
 end)
-window:Connect(window.NextButton.MouseButton1Click, function()
+window:Connect(getSignal(window.NextButton, "MouseButton1Click"), function()
 window:NextTab()
 end)
-window:Connect(window.CloseButton.MouseButton1Click, function()
+window:Connect(getSignal(window.CloseButton, "MouseButton1Click"), function()
 window:Destroy()
 end)
-window:Connect(window.MinimizeButton.MouseButton1Click, function()
+window:Connect(getSignal(window.MinimizeButton, "MouseButton1Click"), function()
 window:SetCollapsed(not window.Collapsed)
 end)
-window:Connect(UserInputService.InputBegan, function(input, gameProcessedEvent)
+window:Connect(getSignal(UserInputService, "InputBegan"), function(input, gameProcessedEvent)
 if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 if input.KeyCode == Enum.KeyCode.Escape then
 window:CloseSearch()
@@ -2652,7 +2664,7 @@ local dragButtons = { window.ConfigButton, window.SearchButton, window.MinimizeB
 local dragging = false
 local dragStart = nil
 local startPosition = nil
-window:Connect(window.Header.InputBegan, function(input)
+window:Connect(getSignal(window.Header, "InputBegan"), function(input)
 if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 local x = input.Position.X
 for _, btn in ipairs(dragButtons) do
@@ -2664,7 +2676,7 @@ dragging = true
 dragStart = input.Position
 startPosition = window.Main.Position
 end)
-window:Connect(UserInputService.InputChanged, function(input)
+window:Connect(getSignal(UserInputService, "InputChanged"), function(input)
 if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
 local delta = input.Position - dragStart
 window.Main.Position = UDim2.new(
@@ -2673,7 +2685,7 @@ startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
 )
 end
 end)
-window:Connect(UserInputService.InputEnded, function(input)
+window:Connect(getSignal(UserInputService, "InputEnded"), function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 then
 dragging = false
 end
@@ -3045,8 +3057,8 @@ refreshModel()
 end
 end)
 local player = Players.LocalPlayer
-if player and player.CharacterAdded then
-window:Connect(player.CharacterAdded, function()
+if player and getSignal(player, "CharacterAdded") then
+window:Connect(getSignal(player, "CharacterAdded"), function()
 task.defer(function()
 if not window.Destroyed then
 task.delay(0.3, function()
@@ -3056,13 +3068,13 @@ end
 end)
 end)
 end
-window:Connect(dragLayer.InputBegan, function(input)
+window:Connect(getSignal(dragLayer, "InputBegan"), function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 then
 orbitDragging = true
 lastDragX = input.Position.X
 end
 end)
-window:Connect(UserInputService.InputChanged, function(input)
+window:Connect(getSignal(UserInputService, "InputChanged"), function(input)
 if orbitDragging and input.UserInputType == Enum.UserInputType.MouseMovement then
 local dx = input.Position.X - lastDragX
 lastDragX = input.Position.X
@@ -3070,13 +3082,13 @@ orbitAngle = orbitAngle + dx * 0.012
 updateCamera()
 end
 end)
-window:Connect(UserInputService.InputEnded, function(input)
+window:Connect(getSignal(UserInputService, "InputEnded"), function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 then
 orbitDragging = false
 end
 end)
-if RunService and RunService.RenderStepped then
-window:Connect(RunService.RenderStepped, function(dt)
+if RunService and getSignal(RunService, "RenderStepped") then
+window:Connect(getSignal(RunService, "RenderStepped"), function(dt)
 if window.Destroyed or not canvas.Parent or not window.Main.Visible then return end
 dt = tonumber(dt) or 0.016
 if autoOrbit and not orbitDragging then
