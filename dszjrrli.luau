@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.13.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.13.1 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7307,15 +7307,7 @@ return function(R)
             if R.advAimEnabled and R.advAimTarget then return R.advAimTarget end
             if R.settings.laser and laser and equipped==laser.ITEM then return R.target end
             if R.settings.tk and tk and equipped==tk.ITEM then return R.tkTarget or R.target end
-            if R.settings.ragebot then
-                local rageTarget=R.ragebotTarget
-                if rageTarget and R:gunDefinition() and rageTarget.Model and rageTarget.Model.Parent and rageTarget.Humanoid and rageTarget.Humanoid.Health>0 then
-                    return rageTarget
-                end
-                if not R.settings.silent then return nil end
-            end
-            if (R.settings.silent or R.settings.ragebot) and R:gunDefinition() then return R.target end
-            return nil
+            return R:silentLockTarget()
         end
         local ok,message=pcall(function()
             R:patch("aim",provider,"GetAimRay",function(...)
@@ -7343,17 +7335,19 @@ return function(R)
         if not ok then self.ledger:restore("aim");error(message,0) end
     end
     R:every("combat/targets",0.04,function()
-        if R:blocked() then R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
+        if R:blocked() then R:restoreSilentBulletHooks();R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.remoteFire or taskFight) then R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.remoteFire or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
         if st.ragebot then
             R.ragebotTarget=R:selectRageTarget()
             if not R.target and R.ragebotTarget then R.target=R.ragebotTarget end
         else R.ragebotTarget=nil end
         if st.autoWall then R:updateAutoWallTarget(R.target) else R.autoWallTarget=nil end
-        if st.silent or st.ragebot or st.tk or st.laser or R.advAimEnabled then R:installAim() else R.ledger:restore("aim") end
+        local silentWantsBullet=(st.silent or st.ragebot) and st.silentMode=="改子弹"
+        if st.tk or st.laser or R.advAimEnabled or ((st.silent or st.ragebot) and not silentWantsBullet) then R:installAim() else R.ledger:restore("aim") end
+        if silentWantsBullet then R:installSilentBulletHooks() else R:restoreSilentBulletHooks() end
     end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","remoteFire","tasks"})
     R:every("combat/gun",0.2,function()
         local st=R.settings
@@ -8327,6 +8321,88 @@ return function(R)
         end
     end,{"bulletRay"})
 
+    -- Silent aim modes ("静默原理"):
+    --   "改准星" (default): hooks AimProvider (installAim above) so native
+    --       ShotAim aims the shot at the target point without turning the camera.
+    --   "改子弹": leaves AimProvider, crosshair and camera untouched; intercepts
+    --       the outgoing Fire packet (Network.Send) and local simulation
+    --       (GunPresentation.Shot) so the bullet's direction D is pointed from
+    --       its real muzzle origin O to the locked target point. The muzzle origin
+    --       O in the Fire packet is not moved, so ballistic flight carries the
+    --       bullet to the target endpoint and native Hit claims follow the flight.
+    function R:silentLockTarget()
+        if self:blocked() or not self:body() then return nil end
+        if not self:gunDefinition() then return nil end
+        if self.settings.ragebot then
+            local rt=self.ragebotTarget
+            if rt and rt.Model and rt.Model.Parent and rt.Humanoid and rt.Humanoid.Health>0 then return rt end
+            if not self.settings.silent then return nil end
+        end
+        if self.settings.silent or self.settings.ragebot then return self.target end
+        return nil
+    end
+    function R:silentBulletDirection(origin)
+        if not self.settings or (not self.settings.silent and not self.settings.ragebot) then return nil end
+        if self.settings.silentMode~="改子弹" or self:blocked() then return nil end
+        if not C.vector(origin) then return nil end
+        local target=self:silentLockTarget()
+        local point=target and C.vector(target.Point) and target.Point
+        if not point then return nil end
+        local delta=point-origin
+        if delta.Magnitude<0.5 then return nil end
+        return delta.Unit,point
+    end
+    function R:installSilentBulletHooks()
+        if self.ledger.Groups.silentBullet then
+            assert(self.ledger:owned("silentBullet"),"改子弹模式接口所有权改变")
+            return true
+        end
+        local network=self:module("Network")
+        local presentation=self:module("GunPresentation")
+        if not (type(network)=="table" and type(network.Send)=="function"
+            and type(presentation)=="table" and type(presentation.Shot)=="function") then
+            return false
+        end
+        local nativeSend=network.Send
+        local nativeShot=presentation.Shot
+        local ok,message=pcall(function()
+            R:patch("silentBullet",network,"Send",function(networkSelf,channel,payload,...)
+                if channel=="Weapons" or channel=="WeaponsUnreliable" then
+                    if type(payload)=="table" and payload.A=="Fire" and C.vector(payload.O) then
+                        local okDir,dir,point=pcall(R.silentBulletDirection,R,payload.O)
+                        if okDir and dir then
+                            local copy=table.clone(payload)
+                            copy.D=dir
+                            R.silentBulletShot={At=os.clock(),Origin=payload.O,Direction=dir,Point=point}
+                            return nativeSend(networkSelf,channel,copy,...)
+                        end
+                    end
+                end
+                return nativeSend(networkSelf,channel,payload,...)
+            end)
+            R:patch("silentBullet",presentation,"Shot",function(presentationSelf,rig,origin,direction,...)
+                local record=R.silentBulletShot
+                if record and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
+                    R.silentBulletShot=nil
+                    return nativeShot(presentationSelf,rig,record.Origin,record.Direction,...)
+                end
+                return nativeShot(presentationSelf,rig,origin,direction,...)
+            end)
+        end)
+        if not ok then
+            self.ledger:restore("silentBullet")
+            self.silentBulletShot=nil
+            self:issue("silentMode",message)
+            return false
+        end
+        return true
+    end
+    function R:restoreSilentBulletHooks()
+        self.silentBulletShot=nil
+        if not self.ledger.Groups.silentBullet then return true end
+        return self.ledger:restore("silentBullet")
+    end
+
     -- Ragebot firing policy. By default it drives the native primary-input
     -- trigger (same as auto-combat) on the FireRate cadence for Semi guns; when
     -- ragebotRemote is enabled it asks remoteFireShot to call FireOne directly.
@@ -8348,7 +8424,7 @@ return function(R)
         if target and target.Model then
             local name=target.Model.Name
             local mode=R.settings.ragebotRemote and "直调开火" or "原生扳机"
-            R.status.Ragebot=string.format("%s · %.0f 格（%s）",tostring(name),tonumber(target.Distance) or 0,mode)
+            R.status.Ragebot=string.format("%s · %.0f 格（%s·%s）",tostring(name),tonumber(target.Distance) or 0,mode,tostring(R.settings.silentMode or "改准星"))
         elseif not R:gunDefinition() then
             R.status.Ragebot="未持枪 · 锁点待命中目标"
         else
@@ -11818,6 +11894,8 @@ return function(R, MakeLibrary, InstallStatus)
     left=tabs["瞄准"]:AddLeftGroupbox("2 · 静默 / 自瞄")
     toggle(left,"aim","自瞄")
     toggle(left,"silent","静默瞄准")
+    dropdown(left,"silentMode","静默原理",{"改准星","改子弹"})
+    left:AddLabel("改准星：改写 AimProvider 取点方向，让准星指向目标（视角不变，默认）。改子弹：不改准星取点，直接改写发出的 Fire 包与本地弹道的飞行方向，让子弹从真实枪口飞到目标终点。",true)
     toggle(left,"aimHeld","自瞄按住右键生效")
     dropdown(left,"aimPart","目标部位",{"头部","躯干"})
     slider(left,"fov","FOV 像素半径",30,600)
@@ -12151,10 +12229,10 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.13.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.13.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
-            aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
+            aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRemote=true,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
@@ -12382,6 +12460,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"}
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
@@ -12397,7 +12476,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","ray"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","ray","silentBullet"}) do self.ledger:restore(group) end
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
