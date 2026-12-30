@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.16.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.16.1 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7294,7 +7294,8 @@ return function(R)
             if not R.target and R.ragebotTarget then R.target=R.ragebotTarget end
         else R.ragebotTarget=nil end
         if st.autoWall then R:updateAutoWallTarget(R.target) else R.autoWallTarget=nil end
-        local silentWantsBullet=(st.silent or st.ragebot) and st.silentMode=="改子弹"
+        local closeMuzzleMode=st.bulletTeleport and st.bulletTeleportMode=="枪口贴近"
+        local silentWantsBullet=(st.silent or st.ragebot) and st.silentMode=="改子弹" and not closeMuzzleMode
         if st.tk or st.laser or R.advAimEnabled or ((st.silent or st.ragebot) and not silentWantsBullet) then R:installAim() else R.ledger:restore("aim") end
         if silentWantsBullet then R:installSilentBulletHooks() else R:restoreSilentBulletHooks() end
     end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","muzzleExtend","muzzlePeek","tasks"})
@@ -7762,6 +7763,8 @@ return function(R)
             R:restoreTeleportHooks();R.teleportList=nil
             return
         end
+        -- Never wrap legacy teleport hooks around still-installed closeDir hooks.
+        if R.restoreCloseDirHooks then R:restoreCloseDirHooks() end
         if not R.settings.bulletTeleport or R:blocked() then
             R:restoreTeleportHooks()
             R.teleportList=nil
@@ -8299,9 +8302,10 @@ return function(R)
                 local got,base=pcall(nativeGet,rig)
                 if not got then return nativeGet(rig) end
                 local shift=R.muzzleShift
-                if shift and base~=nil and C.vector(shift.Offset) and shift.Character==R.Player.Character and rig==shift.Character
+                if shift and C.vector(shift.Offset) and C.vector(shift.BasePos) and shift.Character==R.Player.Character and rig==shift.Character
                     and os.clock()-shift.At<0.35 and not R:blocked() and muzzleSourceActive(R.settings,shift.Source) then
-                    return base+shift.Offset
+                    R.muzzleApplyCount=(R.muzzleApplyCount or 0)+1
+                    return (base or shift.BasePos)+shift.Offset
                 end
                 return base
             end)
@@ -8322,14 +8326,37 @@ return function(R)
         if ok then self.muzzleNativeGet=nil end
         return ok
     end
-    local function makeMuzzleClearer(character)
+    local function getMuzzleMapParams(character)
+        local cached=R.muzzleMapParams
+        if cached~=nil then
+            -- Keep per-character fallback refreshed; native Map params need no character.
+            if cached.Native then return cached.Params end
+        end
+        local ok,aux=pcall(function()
+            local rs=S.RS
+            if not rs and type(game)=="table" then local okG,g=pcall(function()return game:GetService("ReplicatedStorage")end);if okG then rs=g end end
+            local sh=rs and rs:FindFirstChild("Shared")
+            local comps=sh and sh:FindFirstChild("Components")
+            local util=comps and comps:FindFirstChild("Utility")
+            local mod=util and util:FindFirstChild("Auxiliary")
+            if not mod then return nil end
+            local m=require(mod)
+            return m and m.Shared and m.Shared.RayParams and m.Shared.RayParams.Map
+        end)
+        if ok and aux then
+            R.muzzleMapParams={Native=true,Params=aux}
+            return aux
+        end
         local params=RaycastParams.new()
         params.FilterType=Enum.RaycastFilterType.Exclude
-        local camera=S.Workspace.CurrentCamera
-        local ignore={}
-        if character then ignore[#ignore+1]=character end
-        if camera then ignore[#ignore+1]=camera end
-        params.FilterDescendantsInstances=ignore
+        local list={}
+        if character then list[#list+1]=character end
+        if S.Workspace.CurrentCamera then list[#list+1]=S.Workspace.CurrentCamera end
+        params.FilterDescendantsInstances=list
+        return params
+    end
+    local function makeMuzzleClearer(character)
+        local params=getMuzzleMapParams(character)
         return function(from,to,allowModel)
             if not (C.vector(from) and C.vector(to)) then return false end
             local delta=to-from
@@ -8344,6 +8371,106 @@ return function(R)
             return false
         end
     end
+    -- Close-muzzle direction alignment: GetMuzzle supplies close physical O, while
+    -- native Leave/ShotAim otherwise compute D toward the crosshair. Redirect Fire.D
+    -- and local Shot direction (plus Claim's captured scatter upvalue) to the
+    -- close-muzzle target point, using the proven silentBullet pattern.
+    function R:installCloseDirHooks()
+        if self.ledger.Groups.closeDir then
+            if self.closeDirNetwork==self:module("Network") then
+                assert(self.ledger:owned("closeDir"),"贴近方向接口所有权改变")
+                return true
+            end
+            self.ledger:restore("closeDir")
+        end
+        local network=self:module("Network")
+        local presentation=self:module("GunPresentation")
+        if not (type(network)=="table" and type(network.Send)=="function"
+            and type(presentation)=="table" and type(presentation.Shot)=="function") then
+            return false
+        end
+        local nativeSend=network.Send
+        local nativeShot=presentation.Shot
+        local closeDir={}
+        local ok,message=pcall(function()
+            R:patch("closeDir",network,"Send",function(a1,a2,a3,a4,a5)
+                local networkSelf,channel,payload,extra1,extra2
+                if a1==network then
+                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+                else
+                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
+                end
+                local shift=R.muzzleShift
+                if (channel=="Weapons" or channel=="WeaponsUnreliable") and type(payload)=="table"
+                    and payload.A=="Fire" and C.vector(payload.O) and not R:blocked()
+                    and shift and shift.Source=="teleport" and C.vector(shift.AimPoint)
+                    and muzzleSourceActive(R.settings,"teleport") then
+                    local delta=shift.AimPoint-payload.O
+                    if muzzleLength(delta)>=0.5 then
+                        local dir=delta.Unit
+                        local copy=table.clone(payload)
+                        copy.D=dir
+                        closeDir.At=os.clock();closeDir.Origin=payload.O;closeDir.Direction=dir
+                        R.closeDirShot=closeDir
+                        R.closeDirCount=(R.closeDirCount or 0)+1
+                        if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
+                        return nativeSend(channel,copy,extra1,extra2)
+                    end
+                end
+                if networkSelf then return nativeSend(networkSelf,channel,payload,extra1,extra2) end
+                return nativeSend(channel,payload,extra1,extra2)
+            end)
+            R:patch("closeDir",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local selfArg=isColon and a1 or nil
+                local record=R.closeDirShot
+                if record and record.At and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
+                    R.closeDirShot=nil
+                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                    if isColon then
+                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                    end
+                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
+                end
+                if isColon then
+                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
+                end
+                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
+            end)
+        end)
+        if not ok then
+            self.ledger:restore("closeDir");self.closeDirShot=nil
+            self:issue("muzzle/closeDir",message)
+            return false
+        end
+        self.closeDirNetwork=network
+        return true
+    end
+    function R:restoreCloseDirHooks()
+        self.closeDirShot=nil
+        if not self.ledger.Groups.closeDir then return true end
+        local ok=self.ledger:restore("closeDir")
+        if ok then self.closeDirNetwork=nil end
+        return ok
+    end
+    local function findCloseFallbackTarget(bodyPos,maxReach)
+        local best,bestD=nil,maxReach
+        for _,cand in ipairs(R.actors or {}) do
+            if cand and cand.Model and cand.Model.Parent and cand.Root and not cand.Friendly
+                and (not cand.Humanoid or (cand.Humanoid.Health or 1)>0) then
+                local pos=C.vector(cand.Point) and cand.Point or (cand.Part and C.vector(cand.Part.Position) and cand.Part.Position or (C.vector(cand.Root.Position) and cand.Root.Position))
+                if pos then
+                    local d=muzzleLength(pos-bodyPos)
+                    if d<bestD then best,bestD=cand,d end
+                end
+            end
+        end
+        if not best then return nil end
+        local ok,part=pcall(R.aimPart,R,best)
+        local point=(ok and part and C.vector(part.Position) and part.Position) or (C.vector(best.Point) and best.Point) or best.Root.Position
+        return point,best.Model
+    end
+
     R:every("combat/muzzle",0.08,function()
         local st=R.settings
         local wantPeek=st.muzzlePeek==true
@@ -8352,18 +8479,21 @@ return function(R)
         if not (wantPeek or wantExtend or wantClose) or R:blocked() then
             R.muzzleShift=nil
             R:restoreMuzzleHooks()
+            R:restoreCloseDirHooks()
+            R.closeDirCount=0
             R.status.Muzzle=nil
             if not st.bulletTeleport then R.status.BulletTeleport=nil end
             return
         end
         local character,_,root=R:body()
         if not character or not root then
-            R.muzzleShift=nil;R:restoreMuzzleHooks();R.status.Muzzle="角色未就绪";return
+            R.muzzleShift=nil;R:restoreMuzzleHooks();R:restoreCloseDirHooks();R.status.Muzzle="角色未就绪";return
         end
         local presentation=R:module("GunPresentation")
         if type(presentation)~="table" or type(presentation.GetMuzzle)~="function" then
-            R.muzzleShift=nil;R:restoreMuzzleHooks();R.status.Muzzle="等待枪口模块";return
+            R.muzzleShift=nil;R:restoreMuzzleHooks();R:restoreCloseDirHooks();R.status.Muzzle="等待枪口模块";return
         end
+        if wantClose then R.closeDirCount=R.closeDirCount or 0 else R:restoreCloseDirHooks();R.closeDirCount=0 end
         local nativeGet=(R.muzzlePatchedModule==presentation and R.muzzleNativeGet) or presentation.GetMuzzle
         local okBase,baseMuzzle=pcall(nativeGet,character)
         if not okBase or not C.vector(baseMuzzle) then
@@ -8381,7 +8511,11 @@ return function(R)
         if entry and entry.Humanoid and (entry.Humanoid.Health or 1)<=0 then entry=nil end
         local aimTarget=entry and (C.vector(entry.Point) and entry.Point or (entry.Part and C.vector(entry.Part.Position) and entry.Part.Position)) or nil
         local allowModel=entry and entry.Model or nil
-        if not aimTarget and wantPeek then
+        if not aimTarget and wantClose then
+            local fbPoint,fbModel=findCloseFallbackTarget(bodyPos,st.bulletTeleportReach)
+            if fbPoint then aimTarget,allowModel=fbPoint,fbModel end
+        end
+        if not aimTarget and (wantPeek or wantClose) then
             local provider=R:module("AimProvider")
             if type(provider)=="table" and type(provider.GetAimPoint)=="function" then
                 local ok,p1=pcall(provider.GetAimPoint)
@@ -8413,10 +8547,12 @@ return function(R)
                 end
                 local spot=closeAim and muzzlePickClose(baseMuzzle,bodyPos,closeAim,st.bulletTeleportCloseDist,st.bulletTeleportReach,clear,allowModel) or nil
                 if spot then
-                    applied={Offset=spot.Offset,Source="teleport"}
-                    R.status.BulletTeleport=string.format("枪口贴近模式 · 距目标 %.1f 格 · 离身 %.1f 格",spot.DistanceToTarget,spot.DistanceFromRoot)
+                    applied={Offset=spot.Offset,Source="teleport",AimPoint=closeAim}
+                    local dirOk=R:installCloseDirHooks()
+                    R.status.BulletTeleport=string.format("枪口贴近：距目标 %.1f 格 · 离身 %.1f 格 · 修正出弹方向 %d 次%s",
+                        spot.DistanceToTarget,spot.DistanceFromRoot,R.closeDirCount or 0,dirOk and "" or "（方向挂钩未就绪）")
                 else
-                    R.status.BulletTeleport="枪口贴近：当前掩体或离身距离内无可用枪口位"
+                    R.status.BulletTeleport=string.format("枪口贴近：%.0f 格内无可用安全枪口位（可调大离身上限）",st.bulletTeleportReach)
                 end
             end
         end
@@ -8434,11 +8570,19 @@ return function(R)
             end
         end
         if applied then
-            R.muzzleShift={Offset=applied.Offset,Source=applied.Source,Character=character,At=os.clock()}
-            R:installMuzzleHooks()
+            R.muzzleShift={Offset=applied.Offset,BasePos=baseMuzzle,AimPoint=applied.AimPoint,Source=applied.Source,Character=character,At=os.clock()}
+            local hookOk,hookErr=R:installMuzzleHooks()
+            if not hookOk then
+                R.muzzleShift=nil
+                local msg="枪口挂钩安装失败："..tostring(R.issues and R.issues.muzzle or hookErr or "未知错误")
+                if wantClose and applied.Source=="teleport" then R.status.BulletTeleport=msg else R.status.Muzzle=msg end
+            elseif R.muzzleShift and R.muzzleShift.Source=="teleport" then
+                R.status.BulletTeleport=(R.status.BulletTeleport or "")..string.format(" · 枪口已调用 %d 次",R.muzzleApplyCount or 0)
+            end
         else
             R.muzzleShift=nil
             R:restoreMuzzleHooks()
+            if not wantClose then R:restoreCloseDirHooks() end
         end
     end,{"muzzleExtend","muzzlePeek","bulletTeleport"})
 end
@@ -11414,7 +11558,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"bulletTeleport","子弹传送（近点伸枪 / 改包）")
     dropdown(left,"bulletTeleportMode","子弹传送方式",{"枪口贴近","改包传送"})
     slider(left,"bulletTeleportCloseDist","枪口贴近目标距离",1,5,1)
-    slider(left,"bulletTeleportReach","枪口贴近离身最大距离",3,30,0)
+    slider(left,"bulletTeleportReach","枪口贴近离身最大距离",5,200,0)
     toggle(left,"bulletRay","子弹射线（3D 炫彩渐变）")
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
@@ -11686,11 +11830,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=12,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -11928,8 +12072,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","ray","silentBullet"}) do self.ledger:restore(group) end
-        self.muzzleShift=nil;self.status.Muzzle=nil;self.status.BulletTeleport=nil
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet"}) do self.ledger:restore(group) end
+        self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
