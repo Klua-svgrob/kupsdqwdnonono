@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.12.3 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.13.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7191,6 +7191,53 @@ return function(R)
         end
         return nil
     end
+    -- Ragebot ("ragebot"): 360-degree silent-lock target selection. Unlike
+    -- screen-space aimbot scoring, it ranks every non-friendly live target in
+    -- range by distance (optionally preferring visible targets first) and
+    -- returns a compensated lock point without needing the target on screen or
+    -- in front of the camera. Firing still goes through the native pipeline.
+    function R:selectRageTarget()
+        local _,_,root=self:body()
+        if not root then return nil end
+        local settings=self.settings
+        local maxRange=tonumber(settings.ragebotRange) or settings.range or 700
+        local best=nil
+        for _,entry in ipairs(self.actors or {}) do
+            local model=entry.Model
+            if model and entry.Root and entry.Humanoid and entry.Humanoid.Health>0 and not entry.Friendly
+                and model:GetAttribute("Dead")~=true and model.Parent
+                and (entry.NPC and settings.ragebotNPCs or not entry.NPC and settings.ragebotPlayers) then
+                local rawPart=entry.Root
+                if rawPart.Position then
+                    local distance=(rawPart.Position-root.Position).Magnitude
+                    if distance<=maxRange then
+                        local part=self:aimPart(entry)
+                        local partPos=part.Position or rawPart.Position
+                        local los=not settings.wallCheck or self:visible(entry,partPos)
+                        local wallInfo=nil
+                        if not los and settings.ragebotWall then
+                            wallInfo=self:autoWallCheck(entry,partPos)
+                            if not (wallInfo and wallInfo.Reached and (wallInfo.Damage or 0)>0) then wallInfo=false end
+                        end
+                        if los or wallInfo then
+                            local score=distance
+                            if settings.ragebotVisibleFirst and not los then score=score+maxRange end
+                            if not best or score<best.Score then
+                                best={Entry=entry,Part=part,Raw=partPos,Distance=distance,LOS=los,WallInfo=wallInfo,Score=score}
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if not best then return nil end
+        local entry=best.Entry
+        local point,part=self:predicted(entry,best.Part)
+        entry.Point,entry.Part,entry.Distance,entry.WallInfo=point,part,best.Distance,best.WallInfo
+        best.LockEntry=entry
+        self.ragebotTarget={Model=entry.Model,Root=entry.Root,Part=part,Point=point,Distance=best.Distance,NPC=entry.NPC,Humanoid=entry.Humanoid,Player=entry.Player,Friendly=false}
+        return self.ragebotTarget
+    end
     function R:selectTarget(npcOnly)
         local camera=S.Workspace.CurrentCamera
         local _,_,root=self:body()
@@ -7260,7 +7307,14 @@ return function(R)
             if R.advAimEnabled and R.advAimTarget then return R.advAimTarget end
             if R.settings.laser and laser and equipped==laser.ITEM then return R.target end
             if R.settings.tk and tk and equipped==tk.ITEM then return R.tkTarget or R.target end
-            if R.settings.silent and R:gunDefinition() then return R.target end
+            if R.settings.ragebot then
+                local rageTarget=R.ragebotTarget
+                if rageTarget and R:gunDefinition() and rageTarget.Model and rageTarget.Model.Parent and rageTarget.Humanoid and rageTarget.Humanoid.Health>0 then
+                    return rageTarget
+                end
+                if not R.settings.silent then return nil end
+            end
+            if (R.settings.silent or R.settings.ragebot) and R:gunDefinition() then return R.target end
             return nil
         end
         local ok,message=pcall(function()
@@ -7292,11 +7346,15 @@ return function(R)
         if R:blocked() then R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.remoteFire or taskFight) then R.target=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.remoteFire or taskFight) then R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
+        if st.ragebot then
+            R.ragebotTarget=R:selectRageTarget()
+            if not R.target and R.ragebotTarget then R.target=R.ragebotTarget end
+        else R.ragebotTarget=nil end
         if st.autoWall then R:updateAutoWallTarget(R.target) else R.autoWallTarget=nil end
-        if st.silent or st.tk or st.laser or R.advAimEnabled then R:installAim() else R.ledger:restore("aim") end
-    end,{"aim","silent","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","remoteFire","tasks"})
+        if st.silent or st.ragebot or st.tk or st.laser or R.advAimEnabled then R:installAim() else R.ledger:restore("aim") end
+    end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","remoteFire","tasks"})
     R:every("combat/gun",0.2,function()
         local st=R.settings
         if not st.weaponMods and not st.fullAuto and not st.infiniteAmmo then R.ledger:restore("gun");R.gunPatchState=nil;return end
@@ -7331,13 +7389,15 @@ return function(R)
         R.gunPatchState,R.gunPatchRevision=state,R.revision
     end,{"weaponMods","fullAuto","infiniteAmmo"})
     R:every("combat/act",0.03,function(dt)
-        local st,target=R.settings,R.target or R.tkTarget
+        local st=R.settings
+        local target=(st.ragebot and R.ragebotTarget) or R.target or R.tkTarget
         local _,humanoid=R:body()
         if R:blocked() or not humanoid or not target or not target.Model.Parent or target.Humanoid and target.Humanoid.Health<=0 then R:releaseInputs();return end
         local farm=st.farm or R.activeJob=="farm"
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
         local autoWallHit=st.autoWall and R.autoWallTarget and target and R.autoWallTarget.Model==target.Model and os.clock()-R.autoWallTarget.At<0.35
-        local fire=st.autoCombat or st.trigger or farm or taskFight or autoWallHit or st.remoteFire
+        local rageFire=st.ragebot and R.ragebotTarget~=nil and R:ragebotShouldFire(R.ragebotTarget)
+        local fire=st.autoCombat or st.trigger or farm or taskFight or autoWallHit or st.remoteFire or rageFire
         local laser,tk=R:module("LaserRules"),R:module("TKRules")
         local inventory=R:module("Inventory")
         local equipped=inventory and inventory.GetEquippedItem()
@@ -7345,7 +7405,7 @@ return function(R)
         local tkActive=st.tk and tk and equipped==tk.ITEM
         fire=fire or laserActive and st.laserFire or tkActive and st.tkAutoGrab
         if farm and (not target.NPC or target.Distance>math.max(60,st.farmDistance*2)) then fire=false end
-        if st.trigger and not st.autoCombat and not farm and not st.silent and not taskFight and not autoWallHit then
+        if st.trigger and not st.autoCombat and not farm and not st.silent and not taskFight and not autoWallHit and not rageFire then
             local cam=S.Workspace.CurrentCamera
             local raw=target.Part and target.Part.Position or target.Point
             local aim=raw-cam.CFrame.Position
@@ -7364,8 +7424,9 @@ return function(R)
             local tkClient=R:module("TK")
             if tkClient and tkClient.Mode and tkClient.Mode()=="Holding" then R:input("primary",false);fire=false end
         end
-        if st.remoteFire and gun and not laserActive and not tkActive then
-            local remote=fire and R:remoteFireShot(target,gun) or "idle"
+        local rageRemote=rageFire and st.ragebotRemote
+        if (st.remoteFire or rageRemote) and gun and not laserActive and not tkActive then
+            local remote=(fire or rageRemote) and R:remoteFireShot(rageRemote and R.ragebotTarget or target,gun,rageRemote==true) or "idle"
             if remote~="idle" and remote~="ineligible" and remote~="unsupported" and remote~="error" then
                 R:input("primary",false)
                 return
@@ -7895,8 +7956,8 @@ return function(R)
         if flatLook.Magnitude<1e-3 then return true end
         return flatLook.Unit:Dot(flat.Unit)>=math.cos(REMOTE_FACING_REACH)
     end
-    function R:remoteFireShot(target,gun)
-        if not self.settings.remoteFire or self:blocked() then return "disabled" end
+    function R:remoteFireShot(target,gun,force)
+        if not (force or self.settings.remoteFire) or self:blocked() then return "disabled" end
         local routine=self:remoteFireRoutine()
         if not routine then return "unsupported" end
         local state=self:gunState()
@@ -8265,6 +8326,35 @@ return function(R)
             R.status.BulletRay="射线就绪"
         end
     end,{"bulletRay"})
+
+    -- Ragebot firing policy. By default it drives the native primary-input
+    -- trigger (same as auto-combat) on the FireRate cadence for Semi guns; when
+    -- ragebotRemote is enabled it asks remoteFireShot to call FireOne directly.
+    function R:ragebotShouldFire(target)
+        if not self.settings.ragebot or not target or self:blocked() then return false end
+        if not target.Model or not target.Model.Parent or not target.Humanoid or target.Humanoid.Health<=0 then return false end
+        local gun=self:gunDefinition()
+        if not gun or gun.Stream then return self.settings.ragebotStream==true end
+        if gun.Round and not self.settings.ragebotLaunchers then return false end
+        return true
+    end
+    R:every("combat/ragebotStatus",0.2,function()
+        if not R.settings.ragebot then
+            R.ragebotTarget=nil
+            R.status.Ragebot=nil
+            return
+        end
+        local target=R.ragebotTarget
+        if target and target.Model then
+            local name=target.Model.Name
+            local mode=R.settings.ragebotRemote and "直调开火" or "原生扳机"
+            R.status.Ragebot=string.format("%s · %.0f 格（%s）",tostring(name),tonumber(target.Distance) or 0,mode)
+        elseif not R:gunDefinition() then
+            R.status.Ragebot="未持枪 · 锁点待命中目标"
+        else
+            R.status.Ragebot="范围内无可锁目标"
+        end
+    end,{"ragebot"})
 end
 
 end)()
@@ -9517,6 +9607,7 @@ return function(R,labels)
             if status.BulletTeleport then text..="\n子弹传送："..tostring(status.BulletTeleport) end
             if status.RemoteFire then text..="\n远程开火："..tostring(status.RemoteFire) end
             if status.BulletRay then text..="\n子弹射线："..tostring(status.BulletRay) end
+            if status.Ragebot then text..="\nRagebot："..tostring(status.Ragebot) end
             return text
         end,"枪械状态不可用")
         frame.speed=read("speed",function()
@@ -11755,6 +11846,18 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"infiniteAmmo","自动换弹 / 弹药加速（本地尝试）")
     right:AddLabel("显示对象范围由视觉页的玩家 / NPC 选项控制；自动刷 NPC 只选择 NPC。",true)
     right:AddLabel("投掷按前进速度与重力估算落点；无限弹药为服务端判定留余地。",true)
+    left=tabs["瞄准"]:AddLeftGroupbox("7 · Ragebot（静默锁点）")
+    toggle(left,"ragebot","启用 Ragebot（默认开启远程直调开火）")
+    toggle(left,"ragebotPlayers","锁定玩家")
+    toggle(left,"ragebotNPCs","锁定 NPC")
+    slider(left,"ragebotRange","Ragebot 锁定距离",50,2000)
+    toggle(left,"ragebotWall","允许对墙后可见弹道目标开火（有遮挡检查）")
+    toggle(left,"ragebotVisibleFirst","优先攻击无遮挡目标")
+    toggle(left,"ragebotLaunchers","允许发射器自动开火")
+    toggle(left,"ragebotStream","允许喷火器持续开火")
+    toggle(left,"ragebotRemote","使用 Remote fire 直调原生开火（关则用原生扳机）")
+    left:AddLabel("原理：Ragebot 在 360° 范围内按距离选择目标，通过静默瞄准同一套 AimProvider 钩子（GetAimRay / GetAimPoint / GetAimCFrame）把弹道的瞄准点、起点方向与预判锁到目标部位上，不改变视角；再自动触发开火（默认直调原生 FireOne，也可切回原生 PrimaryInput 扳机），子弹照常走 ShotAim → 弹道模拟 → Hit 声明。",true)
+    left:AddLabel("提示：服务器仍会校验 Fire 包起点、视线与命中合理性；隔墙或超过射程的目标无法仅靠静默锁点稳定命中。默认只锁玩家，避免误伤普通任务目标。",true)
     left=tabs["枪械"]:AddLeftGroupbox("4 · 枪械强化")
     toggle(left,"weaponMods","启用枪械参数")
     toggle(left,"fullAuto","全枪自动")
@@ -12048,11 +12151,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.12.3",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.13.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,bulletRay=false,showFov=true,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRemote=true,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -12279,7 +12382,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel","powerPanel","powerHud","teleportPreview"}
@@ -12298,7 +12401,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
-        self.status.RemoteFire=nil;self.remoteFacing=nil;self.status.BulletRay=nil
+        self.status.RemoteFire=nil;self.remoteFacing=nil;self.status.BulletRay=nil;self.ragebotTarget=nil;self.status.Ragebot=nil
     end
     function R:Unload()
         if self.unloading then return end
