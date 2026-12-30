@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.13.1 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.13.2 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7693,6 +7693,41 @@ return function(R)
         copy.D=direction
         return copy
     end
+    -- GunPresentation.Shot in this game is called dot-style:
+    --   GunPresentation.Shot(Rig, O, D, onHit, seed, streamCb, hitOrigin, hitTime)
+    -- Dot-style passes Rig first (8 arguments max); colon-style passes the table first (9).
+    -- Handle both by inspecting argument 1 and forwarding all remaining arguments verbatim.
+    local function wrapShotArgs(moduleTable,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+        if a1==moduleTable then
+            -- Colon-style: Shot(self, rig, origin, direction, ...)
+            return true,a2,a3,a4,a5,a6,a7,a8,a9
+        end
+        -- Dot-style: Shot(rig, origin, direction, ...)
+        return false,a1,a2,a3,a4,a5,a6,a7,a8
+    end
+    -- Claim's Hit packet uses the captured scatter direction (upvalue Way/u391 in
+    -- FireOne's closure) rather than Shot's direction argument. Swap matching
+    -- Vector3 upvalues to the new direction while nativeOnHit runs, then restore.
+    local function callWithHitDirection(onHit,newDir,oldDir,...)
+        if type(onHit)~="function" or type(debug.getupvalues)~="function" or type(debug.setupvalue)~="function" then
+            return onHit(...)
+        end
+        local ok,values=pcall(debug.getupvalues,onHit)
+        if not ok or type(values)~="table" then return onHit(...) end
+        local patched={}
+        for index,value in pairs(values) do
+            if C.vector(value) and value.Magnitude>0.5 and value.Magnitude<1.5 then
+                if (oldDir==nil or (value-oldDir).Magnitude<0.05) then
+                    local setOk=pcall(debug.setupvalue,onHit,index,newDir)
+                    if setOk then patched[#patched+1]={Index=index,Old=value} end
+                end
+            end
+        end
+        local results=table.pack(pcall(onHit,...))
+        for _,entry in ipairs(patched) do pcall(debug.setupvalue,onHit,entry.Index,entry.Old) end
+        if not results[1] then error(results[2],0) end
+        return table.unpack(results,2,results.n)
+    end
     function R:installTeleportHooks()
         if self.ledger.Groups.teleport then
             assert(self.ledger:owned("teleport"),"子弹传送接口所有权改变")
@@ -7707,19 +7742,35 @@ return function(R)
         local nativeSend=network.Send
         local nativeShot=presentation.Shot
         local ok,message=pcall(function()
-            R:patch("teleport",network,"Send",function(networkSelf,channel,payload,...)
+            R:patch("teleport",network,"Send",function(a1,a2,a3,a4,a5)
+                local networkSelf,channel,payload,extra1,extra2
+                if a1==network then
+                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+                else
+                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
+                end
                 local called,shifted=pcall(R.teleportPacket,R,channel,payload)
-                if called and shifted then return nativeSend(networkSelf,channel,shifted,...) end
-                return nativeSend(networkSelf,channel,payload,...)
+                local targetPayload=(called and shifted) and shifted or payload
+                if networkSelf then return nativeSend(networkSelf,channel,targetPayload,extra1,extra2) end
+                return nativeSend(channel,targetPayload,extra1,extra2)
             end)
-            R:patch("teleport",presentation,"Shot",function(presentationSelf,rig,origin,direction,...)
+            R:patch("teleport",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local selfArg=isColon and a1 or nil
                 local record=R.teleportShot
-                if record and rig==record.Rig and C.vector(origin) and (origin-record.From).Magnitude<3
+                if record and C.vector(origin) and (origin-record.From).Magnitude<3
                     and os.clock()-record.At<0.15 then
                     R.teleportShot=nil
-                    return nativeShot(presentationSelf,rig,record.Origin,record.Direction,...)
+                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                    if isColon then
+                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                    end
+                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
                 end
-                return nativeShot(presentationSelf,rig,origin,direction,...)
+                if isColon then
+                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
+                end
+                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
             end)
         end)
         if not ok then
@@ -8366,7 +8417,13 @@ return function(R)
         local nativeSend=network.Send
         local nativeShot=presentation.Shot
         local ok,message=pcall(function()
-            R:patch("silentBullet",network,"Send",function(networkSelf,channel,payload,...)
+            R:patch("silentBullet",network,"Send",function(a1,a2,a3,a4,a5)
+                local networkSelf,channel,payload,extra1,extra2
+                if a1==network then
+                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+                else
+                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
+                end
                 if channel=="Weapons" or channel=="WeaponsUnreliable" then
                     if type(payload)=="table" and payload.A=="Fire" and C.vector(payload.O) then
                         local okDir,dir,point=pcall(R.silentBulletDirection,R,payload.O)
@@ -8374,19 +8431,30 @@ return function(R)
                             local copy=table.clone(payload)
                             copy.D=dir
                             R.silentBulletShot={At=os.clock(),Origin=payload.O,Direction=dir,Point=point}
-                            return nativeSend(networkSelf,channel,copy,...)
+                            if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
+                            return nativeSend(channel,copy,extra1,extra2)
                         end
                     end
                 end
-                return nativeSend(networkSelf,channel,payload,...)
+                if networkSelf then return nativeSend(networkSelf,channel,payload,extra1,extra2) end
+                return nativeSend(channel,payload,extra1,extra2)
             end)
-            R:patch("silentBullet",presentation,"Shot",function(presentationSelf,rig,origin,direction,...)
+            R:patch("silentBullet",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                local selfArg=isColon and a1 or nil
                 local record=R.silentBulletShot
                 if record and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
                     R.silentBulletShot=nil
-                    return nativeShot(presentationSelf,rig,record.Origin,record.Direction,...)
+                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                    if isColon then
+                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                    end
+                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
                 end
-                return nativeShot(presentationSelf,rig,origin,direction,...)
+                if isColon then
+                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
+                end
+                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
             end)
         end)
         if not ok then
@@ -12229,7 +12297,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.13.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.13.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
