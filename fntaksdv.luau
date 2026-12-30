@@ -33,11 +33,10 @@ local function typeName(v)
     return ok and t or type(v)
 end
 
-local function envTable()
-    local ok, env = pcall(function() return _ENV end)
-    if ok and type(env) == "table" then return env end
-    if type(getfenv) == "function" then return getfenv(0) end
-    return _G
+local function envTable(): {[any]: any}
+    local env: any = getrenv and getrenv() or _G
+    if type(env) == "table" then return env end
+    return {}
 end
 
 -- 1. 执行器与基础信息 -------------------------------------------------------
@@ -60,7 +59,7 @@ section("2. 函数能力清单（仅检查存在，不调用）")
 local GROUPS = {
     {"线程 / 身份", {"getthreadidentity","setthreadidentity","getidentity","setidentity","getthreadcontext","setthreadcontext","get_thread_identity","set_thread_identity","getthreadcaps","setthreadcaps","getthreadcapabilities","setthreadcapabilities","isourthread","checkcaller","getcallingscript"}},
     {"GUI / 隐藏容器", {"gethui","get_hidden_gui","protectgui","protect_gui","getcoregui","setclipboard","getclipboard"}},
-    {"元表 / 闭包 / Hook", {"getrawmetatable","setrawmetatable","hookmetamethod","hookfunction","replaceclosure","restorefunction","clonefunction","newcclosure","iscclosure","islclosure","debug.getupvalues","debug.setupvalue","debug.getupvalue","debug.setupvalue","getupvalue","setupvalue","getupvalues","setupvalues","getfenv","setfenv","getgc","getinfo","debug.getinfo","getfunctionhash"}},
+    {"元表 / 闭包 / Hook", {"getrawmetatable","setrawmetatable","hookmetamethod","hookfunction","replaceclosure","restorefunction","clonefunction","newcclosure","iscclosure","islclosure","debug.getupvalues","debug.setupvalue","debug.getupvalue","getupvalue","setupvalue","getupvalues","getrenv","getinfo","debug.getinfo","getfunctionhash"}},
     {"实例 / 信号 / 模块", {"cloneref","clonereference","compareinstances","getinstances","getnilinstances","getloadedmodules","getscripts","getrunningscripts","getconnections","getsignalarguments","firesignal","firetouchinterest","fireclickdetector","fireproximityprompt","getcallbackvalue","gethiddenproperty","sethiddenproperty","setscriptable","isscriptable","setreadonly","isreadonly","getrawmetatable","decompile"}},
     {"文件 / 网络 / 资产", {"writefile","appendfile","readfile","delfile","makefolder","isfolder","isfile","listfiles","request","http_request","HttpGet","getcustomasset","getsynasset","setfpscap","queue_on_teleport","loadstring"}},
     {"输入模拟 / 绘制", {"mousemoverel","mousetomove","mouse1press","mouse1release","mouse2press","mouse2release","keypress","keyrelease","Drawing.new","cleardrawcache","getrenderproperty","setrenderproperty"}},
@@ -379,8 +378,8 @@ end
 
 section("5. 常驻协程工厂（创建在入口线程，之后从不同线程 resume）")
 local function testFactory(modelName, resumeFrom)
-    local worker = coroutine.create(function(firstJob)
-        local job = firstJob
+    local worker = coroutine.create(function(firstJob: any)
+        local job: any = firstJob
         while job do
             job.Result = table.pack(pcall(function()
                 local before = readMainIdentity()
@@ -398,7 +397,7 @@ local function testFactory(modelName, resumeFrom)
             job = coroutine.yield()
         end
     end)
-    local job = {}
+    local job: any = {}
     local finished = false
     local function dispatch()
         local ok, err = coroutine.resume(worker, job)
