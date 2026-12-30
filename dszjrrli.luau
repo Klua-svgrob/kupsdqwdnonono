@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.12.1 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.12.2 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -12048,7 +12048,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.12.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.12.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -12187,15 +12187,15 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     function R:every(name,interval,callback,flags)
         self.loops[name]={Interval=interval,Callback=callback,Flags=flags or {},At=0}
     end
-    -- Potassium: a thread resumed by the engine can come back below the identity
-    -- captured at script entry; protected instances under the hidden GUI
-    -- container then reject it with "lacking capability Plugin". Feature loops
-    -- restore that entry identity before they create or update their own GUI.
+    -- Potassium: a thread resumed by the engine can come back without the entry
+    -- thread's Plugin capability even when getthreadidentity() still reads the
+    -- entry value; protected instances under the hidden GUI container then reject
+    -- it with "lacking capability Plugin". Writing the entry identity again
+    -- (same as ui-context does for UI jobs) re-applies the capability, so the
+    -- feature loops do it unconditionally before creating/updating their GUI.
     function R:restoreEntryIdentity()
         local entry=self.uiContext and self.uiContext.entry
-        if type(entry)~="number" or type(setthreadidentity)~="function" or type(getthreadidentity)~="function" then return end
-        local ok,value=pcall(getthreadidentity)
-        if ok and value==entry then return end
+        if type(entry)~="number" or type(setthreadidentity)~="function" then return end
         pcall(setthreadidentity,entry)
     end
     function R:Set(name: string,value: boolean | number | string)
@@ -12319,6 +12319,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                     loop.At=now+loop.Interval
                     local ok,message=pcall(loop.Callback,loop.Interval)
                     if not ok then
+                        if tostring(message):find("lacking capability",1,true) then
+                            local current=nil
+                            if type(getthreadidentity)=="function" then local got,value=pcall(getthreadidentity);if got then current=value end end
+                            message=tostring(message)..string.format("（线程身份 %s / 入口 %s）",tostring(current),tostring(R.uiContext and R.uiContext.entry))
+                        end
                         for _,flag in ipairs(loop.Flags) do R:off(flag,message,true) end
                         R:issue(name,message)
                         if name:sub(1,7)=="combat/" then pcall(R.releaseInputs,R) end
