@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.12.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.12.1 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -10467,11 +10467,12 @@ return function(R)
         end
         return false
     end
+    local restoreFlightGearHook
     R:every("advanced/rig",0.2,function()
         local st=R.settings
         if not (st.tasks or st.manager) then
             restoreRigDialHook()
-        restoreFlightGearHook()
+            restoreFlightGearHook()
             return
         end
         installRigDialHook()
@@ -10479,7 +10480,7 @@ return function(R)
 
     -- 解除飞行禁止：本地角色在 Flying 状态时让 Inventory.Aloft 返回 false，
     -- 开放飞行期间的枪械 / 投掷物（炸弹）/ 近战装备限制；其他情况维持原函数。
-    local function restoreFlightGearHook()
+    function restoreFlightGearHook()
         local hook=state.flightGearHook
         if not hook then return end
         state.flightGearHook=nil
@@ -12047,7 +12048,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.12.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.12.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -12186,6 +12187,17 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     function R:every(name,interval,callback,flags)
         self.loops[name]={Interval=interval,Callback=callback,Flags=flags or {},At=0}
     end
+    -- Potassium: a thread resumed by the engine can come back below the identity
+    -- captured at script entry; protected instances under the hidden GUI
+    -- container then reject it with "lacking capability Plugin". Feature loops
+    -- restore that entry identity before they create or update their own GUI.
+    function R:restoreEntryIdentity()
+        local entry=self.uiContext and self.uiContext.entry
+        if type(entry)~="number" or type(setthreadidentity)~="function" or type(getthreadidentity)~="function" then return end
+        local ok,value=pcall(getthreadidentity)
+        if ok and value==entry then return end
+        pcall(setthreadidentity,entry)
+    end
     function R:Set(name: string,value: boolean | number | string)
         assert(self.settings[name]~=nil,"未知配置："..tostring(name))
         local old=self.settings[name]
@@ -12300,8 +12312,10 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             R.queue.pump()
             if not R.running then break end
             local now=os.clock()
+            local identityRestored=false
             for name,loop in pairs(R.loops) do
                 if now>=loop.At then
+                    if not identityRestored then identityRestored=true;R:restoreEntryIdentity() end
                     loop.At=now+loop.Interval
                     local ok,message=pcall(loop.Callback,loop.Interval)
                     if not ok then
