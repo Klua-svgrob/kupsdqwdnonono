@@ -1,5 +1,5 @@
 local AsterUI = {
-Version = "3.0.0",
+Version = "3.1.0",
 Windows = {},
 ContainerKind = "unknown",
 Theme = {
@@ -335,7 +335,7 @@ function Window:_Row(category, height, labelText, reserveRight)
 local theme = self.Theme
 local row = make("Frame", {
 Name = "Row_" .. tostring(labelText),
-Size = UDim2.new(1, 0, 0, height or 58),
+Size = UDim2.new(1, 0, 0, height or 52),
 BackgroundColor3 = theme.PanelAlt,
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
@@ -351,7 +351,7 @@ TextXAlignment = Enum.TextXAlignment.Left,
 TextYAlignment = Enum.TextYAlignment.Center,
 TextTruncate = Enum.TextTruncate.AtEnd,
 Font = Enum.Font.GothamBold,
-TextSize = 15,
+TextSize = 14,
 TextColor3 = theme.Text,
 }, row)
 local divider = make("Frame", {
@@ -376,13 +376,13 @@ local theme = self.Theme
 local key = self:_NewControlKey(options, "Button")
 local row = make("Frame", {
 Name = "Row_" .. tostring(text),
-Size = UDim2.new(1, 0, 0, 58),
+Size = UDim2.new(1, 0, 0, 50),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 }, category.Content)
 local button = make("TextButton", {
 Name = "Button",
-Size = UDim2.new(1, 0, 0, 40),
+Size = UDim2.new(1, 0, 0, 36),
 Position = UDim2.new(0, 0, 0.5, 0),
 AnchorPoint = Vector2.new(0, 0.5),
 BackgroundColor3 = theme.ActiveTabBg,
@@ -429,10 +429,10 @@ options = options or {}
 local theme = self.Theme
 local key = self:_NewControlKey(options, "Toggle")
 local value = defaultValue == true
-local row = self:_Row(category, options.Height or 58, text, 92)
+local row = self:_Row(category, options.Height or 52, text, 84)
 local track = make("TextButton", {
 Name = "ToggleTrack",
-Size = UDim2.fromOffset(62, 34),
+Size = UDim2.fromOffset(56, 30),
 Position = UDim2.new(1, -4, 0.5, 0),
 AnchorPoint = Vector2.new(1, 0.5),
 BackgroundColor3 = theme.Bg,
@@ -444,7 +444,7 @@ corner(track, 999)
 local trackStroke = stroke(track, theme.Stroke, 1.6, 0)
 local knob = make("Frame", {
 Name = "Knob",
-Size = UDim2.fromOffset(26, 26),
+Size = UDim2.fromOffset(24, 24),
 Position = UDim2.new(0, 4, 0.5, 0),
 AnchorPoint = Vector2.new(0, 0.5),
 BackgroundColor3 = theme.KnobOff,
@@ -458,14 +458,14 @@ BackgroundTransparency = 1,
 BorderSizePixel = 0,
 Visible = value,
 }, knob)
-bar(checkGroup, 6.5, 2.2, 10.2, 14, theme.TextDark, 45)
-bar(checkGroup, 11, 2.2, 15.4, 11.4, theme.TextDark, -48)
+bar(checkGroup, 6, 2, 9.4, 12.8, theme.TextDark, 45)
+bar(checkGroup, 10, 2, 14.2, 10.5, theme.TextDark, -48)
 local function update(nextValue)
 value = nextValue == true
 track.BackgroundColor3 = value and theme.TrackOn or theme.Bg
 trackStroke.Color = value and theme.Accent or theme.Stroke
 knob.BackgroundColor3 = value and theme.Accent or theme.KnobOff
-knob.Position = value and UDim2.new(1, -4, 0.5, 0) or UDim2.new(0, 4, 0.5, 0)
+knob.Position = value and UDim2.new(1, -3, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
 knob.AnchorPoint = value and Vector2.new(1, 0.5) or Vector2.new(0, 0.5)
 checkGroup.Visible = value
 end
@@ -778,6 +778,12 @@ if listenConnection then
 listenConnection:Disconnect()
 listenConnection = nil
 end
+if self.ActiveKeybindCapture == key then
+self.ActiveKeybindCapture = nil
+end
+if self.ActiveKeybindStop == stopListen then
+self.ActiveKeybindStop = nil
+end
 button.Text = keyName(current)
 end
 self:Bind(key, update)
@@ -793,7 +799,12 @@ if listening then
 stopListen()
 return
 end
+if self.ActiveKeybindStop and self.ActiveKeybindStop ~= stopListen then
+pcall(self.ActiveKeybindStop)
+end
 listening = true
+self.ActiveKeybindCapture = key
+self.ActiveKeybindStop = stopListen
 button.Text = "按下按键..."
 listenConnection = self:Connect(UserInputService.InputBegan, function(input)
 if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
@@ -946,7 +957,7 @@ BorderSizePixel = 0,
 listLayout(card, 2)
 local header = make("TextButton", {
 Name = "CategoryHeader",
-Size = UDim2.new(1, 0, 0, 56),
+Size = UDim2.new(1, 0, 0, 50),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
@@ -955,7 +966,7 @@ LayoutOrder = 0,
 }, card)
 local badge = make("Frame", {
 Name = "IconBadge",
-Size = UDim2.fromOffset(44, 44),
+Size = UDim2.fromOffset(38, 38),
 Position = UDim2.new(0, 4, 0.5, 0),
 AnchorPoint = Vector2.new(0, 0.5),
 BackgroundColor3 = theme.BadgeBg,
@@ -966,13 +977,13 @@ local iconHolder = drawIcon(badge, options.Icon or self.DefaultCategoryIcon or "
 iconHolder.Position = UDim2.new(0.5, -12, 0.5, -12)
 local headerLabel = make("TextLabel", {
 Name = "CategoryTitle",
-Size = UDim2.new(1, -116, 1, 0),
-Position = UDim2.fromOffset(60, 0),
+Size = UDim2.new(1, -98, 1, 0),
+Position = UDim2.fromOffset(50, 0),
 BackgroundTransparency = 1,
 Text = title,
 TextXAlignment = Enum.TextXAlignment.Left,
 Font = Enum.Font.GothamBold,
-TextSize = 19,
+TextSize = 17,
 TextColor3 = theme.Text,
 }, header)
 local collapseArrow = make("Frame", {
@@ -1052,7 +1063,7 @@ local borderStroke = stroke(column, options.BorderColor or theme.AccentSoft, 1.5
 column.ScrollBarThickness = 0
 local previewHost = make("Frame", {
 Name = "PreviewSection",
-Size = UDim2.new(1, 0, 0, math.max(380, math.floor(window.FullSize.Y.Offset * 6 / 7) - 42)),
+Size = UDim2.new(1, 0, 0, math.max(340, math.floor(window.FullSize.Y.Offset * 6 / 7) - 40)),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 LayoutOrder = -100,
@@ -1078,17 +1089,45 @@ BorderSizePixel = 0,
 ClipsDescendants = true,
 }, previewHost)
 corner(canvas, 12)
+local refreshButton = make("TextButton", {
+Name = "RefreshPreviewButton",
+Size = UDim2.fromOffset(56, 26),
+Position = UDim2.new(1, 0, 0, 11),
+AnchorPoint = Vector2.new(1, 0),
+BackgroundColor3 = theme.Bg,
+BorderSizePixel = 0,
+AutoButtonColor = true,
+Text = "刷新",
+Font = Enum.Font.GothamBold,
+TextSize = 12,
+TextColor3 = theme.Accent,
+}, previewHost)
+corner(refreshButton, 8)
+stroke(refreshButton, theme.Stroke, 1, 0.25)
 self._PreviewStroke = borderStroke
 self._PreviewSide = side
+local builderResult = nil
 if type(builder) == "function" then
-safeCall(builder, canvas, self)
+local _, result = safeCall(builder, canvas, self)
+builderResult = result
 end
+local function runRefresh()
+if type(builderResult) == "table" and type(builderResult.RefreshModel) == "function" then
+safeCall(builderResult.RefreshModel)
+elseif type(builderResult) == "function" then
+safeCall(builderResult)
+end
+end
+self.Window:Connect(refreshButton.MouseButton1Click, runRefresh)
 return {
 Panel = column,
 Host = previewHost,
 Canvas = canvas,
 TitleLabel = titleLabel,
 Stroke = borderStroke,
+RefreshButton = refreshButton,
+PreviewData = builderResult,
+Refresh = runRefresh,
 SetTitle = function(_, value)
 titleLabel.Text = tostring(value)
 end,
@@ -1126,8 +1165,8 @@ Visible = false,
 }, self.ContentHost)
 local left = make("ScrollingFrame", {
 Name = "LeftColumn",
-Size = UDim2.new(0.5, -24, 1, -16),
-Position = UDim2.fromOffset(16, 8),
+Size = UDim2.new(0.5, -20, 1, -16),
+Position = UDim2.fromOffset(12, 8),
 BackgroundColor3 = theme.Panel,
 BackgroundTransparency = 0,
 BorderSizePixel = 0,
@@ -1138,13 +1177,13 @@ CanvasSize = UDim2.new(),
 AutomaticCanvasSize = Enum.AutomaticSize.Y,
 ScrollingDirection = Enum.ScrollingDirection.Y,
 }, page)
-corner(left, 18)
+corner(left, 16)
 stroke(left, theme.Divider, 1, 0.35)
-padding(left, 14, 14, 14, 18)
+padding(left, 12, 12, 12, 14)
 listLayout(left, 8)
 local right = make("ScrollingFrame", {
 Name = "RightColumn",
-Size = UDim2.new(0.5, -24, 1, -16),
+Size = UDim2.new(0.5, -20, 1, -16),
 Position = UDim2.new(0.5, 8, 0, 8),
 BackgroundColor3 = theme.Panel,
 BackgroundTransparency = 0,
@@ -1156,9 +1195,9 @@ CanvasSize = UDim2.new(),
 AutomaticCanvasSize = Enum.AutomaticSize.Y,
 ScrollingDirection = Enum.ScrollingDirection.Y,
 }, page)
-corner(right, 18)
+corner(right, 16)
 stroke(right, theme.Divider, 1, 0.35)
-padding(right, 14, 14, 14, 18)
+padding(right, 12, 12, 12, 14)
 listLayout(right, 8)
 local tab = setmetatable({
 Name = tostring(name or "Tab"),
@@ -1199,16 +1238,16 @@ for slot = 1, 3 do
 local button = self.TabButtons[slot]
 local index = self.TabStart + slot - 1
 local tab = self.Tabs[index]
-local x = 38 + (slot - 1) * (slotW + 8)
-button.Size = UDim2.fromOffset(slotW, 46)
-button.Position = UDim2.fromOffset(x, 0)
+local x = 32 + (slot - 1) * (slotW + 6)
+button.Size = UDim2.fromOffset(slotW, 40)
+button.Position = UDim2.fromOffset(x, 3)
 button.Visible = tab ~= nil
 local widget = self.TabSlotWidgets and self.TabSlotWidgets[slot]
 if widget and widget.Tab ~= tab then
 if widget.Holder then widget.Holder:Destroy() end
 if tab then
 local holder, recolor = drawIcon(button, tab.Icon or "gem", self.Theme.Muted)
-holder.Position = UDim2.fromOffset(13, 11)
+holder.Position = UDim2.fromOffset(9, 8)
 widget.Holder = holder
 widget.Recolor = recolor
 else
@@ -1229,7 +1268,7 @@ widget.Recolor(active and self.Theme.Accent or self.Theme.Muted)
 end
 end
 end
-local nextX = 38 + math.max(1, visibleCount) * (slotW + 8) - 2
+local nextX = 32 + math.max(1, visibleCount) * (slotW + 6) - 2
 self.NextButton.Position = UDim2.fromOffset(nextX, 3)
 self.PrevButton.Visible = count > 0
 self.NextButton.Visible = count > 0
@@ -1513,6 +1552,12 @@ self:SelectConfig(name)
 self:CloseConfigModal()
 return true
 end
+function Window:SetToggleKey(keyCode)
+if keyCode ~= nil then
+self:Set("menuToggleKey", keyCode)
+end
+return self
+end
 function Window:SetVisible(visible)
 self.Main.Visible = visible ~= false
 return self
@@ -1591,8 +1636,8 @@ local container = chooseContainer()
 if not container then
 error("AsterUI: no writable GUI container")
 end
-local width = options.Width or 980
-local height = options.Height or 706
+local width = options.Width or 820
+local height = options.Height or 620
 local window = setmetatable({
 Theme = theme,
 Name = options.Name or options.Title or "Aster",
@@ -1619,8 +1664,12 @@ Destroyed = false,
 FullSize = UDim2.fromOffset(width, height),
 TabSlotWidgets = {},
 }, Window)
+if window.State.menuToggleKey == nil then
+window.State.menuToggleKey = options.ToggleKey or Enum.KeyCode.RightShift
+end
+window.Configs.Default.menuToggleKey = window.State.menuToggleKey
 window.Screen = make("ScreenGui", {
-Name = "Aster_" .. tostring(math.floor((os.clock() * 10000) % 1000000)),
+Name = "AsterNativeUI",
 ResetOnSpawn = false,
 IgnoreGuiInset = true,
 DisplayOrder = options.DisplayOrder or 999999,
@@ -1654,89 +1703,89 @@ BorderSizePixel = 0,
 }, window.Header)
 local logoGroup = make("Frame", {
 Name = "LogoMark",
-Size = UDim2.fromOffset(46, 40),
-Position = UDim2.new(0, 24, 0.5, 0),
+Size = UDim2.fromOffset(40, 34),
+Position = UDim2.new(0, 18, 0.5, 0),
 AnchorPoint = Vector2.new(0, 0.5),
 BackgroundTransparency = 1,
 }, window.Header)
 local logoColors = { Color3.fromRGB(250, 219, 124), Color3.fromRGB(233, 200, 107), Color3.fromRGB(211, 178, 89) }
 for i = 1, 3 do
-bar(logoGroup, 7, 30, 7 + (i - 1) * 11, 20, logoColors[i], 26)
+bar(logoGroup, 6, 26, 8 + (i - 1) * 9, 17, logoColors[i], 26)
 end
 window.TitleLabel = make("TextLabel", {
 Name = "Title",
-Size = UDim2.fromOffset(118, 40),
-Position = UDim2.new(0, 76, 0.5, 0),
+Size = UDim2.fromOffset(102, 36),
+Position = UDim2.new(0, 58, 0.5, 0),
 AnchorPoint = Vector2.new(0, 0.5),
 BackgroundTransparency = 1,
 Text = window.Name,
 TextXAlignment = Enum.TextXAlignment.Left,
 Font = Enum.Font.GothamBold,
-TextSize = 27,
+TextSize = 24,
 TextColor3 = theme.Text,
 }, window.Header)
 window.CloseButton = make("TextButton", {
 Name = "CloseButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
-Size = UDim2.fromOffset(34, 40),
-Position = UDim2.new(1, -28, 0.5, 0),
+Size = UDim2.fromOffset(30, 36),
+Position = UDim2.new(1, -24, 0.5, 0),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
 Text = "X",
 Font = Enum.Font.GothamBold,
-TextSize = 26,
+TextSize = 23,
 TextColor3 = theme.Accent,
 }, window.Header)
 window.MinimizeButton = make("TextButton", {
 Name = "MinimizeButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
-Size = UDim2.fromOffset(34, 40),
-Position = UDim2.new(1, -70, 0.5, 0),
+Size = UDim2.fromOffset(30, 36),
+Position = UDim2.new(1, -60, 0.5, 0),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
 Text = "—",
 Font = Enum.Font.GothamBold,
-TextSize = 22,
+TextSize = 20,
 TextColor3 = theme.Accent,
 }, window.Header)
 window.SearchButton = make("TextButton", {
 Name = "SearchButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
-Size = UDim2.fromOffset(36, 40),
-Position = UDim2.new(1, -112, 0.5, 0),
+Size = UDim2.fromOffset(32, 36),
+Position = UDim2.new(1, -98, 0.5, 0),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
 Text = "",
 }, window.Header)
 local magRing = make("Frame", {
-Size = UDim2.fromOffset(16, 16),
-Position = UDim2.fromOffset(7, 9),
+Size = UDim2.fromOffset(15, 15),
+Position = UDim2.fromOffset(5, 8),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 }, window.SearchButton)
 corner(magRing, 999)
 stroke(magRing, theme.Accent, 2, 0)
-bar(window.SearchButton, 9, 2.2, 24, 24, theme.Accent, 45)
+bar(window.SearchButton, 8, 2, 21, 22, theme.Accent, 45)
 window.ConfigButton = make("TextButton", {
 Name = "ConfigDropdownButton",
 AnchorPoint = Vector2.new(0.5, 0.5),
-Size = UDim2.fromOffset(124, 40),
-Position = UDim2.new(1, -204, 0.5, 0),
+Size = UDim2.fromOffset(110, 38),
+Position = UDim2.new(1, -184, 0.5, 0),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
 Text = "Default  V",
 Font = Enum.Font.GothamBold,
-TextSize = 15,
+TextSize = 13,
 TextColor3 = theme.Accent,
 }, window.Header)
-local tabBarX = 202
-local rightReserve = 276
-local tabBarW = math.max(280, width - tabBarX - rightReserve)
-local slotW = clamp(math.floor((tabBarW - 110) / 3), 86, 142)
+local tabBarX = 164
+local rightReserve = 248
+local tabBarW = math.max(240, width - tabBarX - rightReserve)
+local slotW = clamp(math.floor((tabBarW - 102) / 3), 72, 124)
 window.TabSlotWidth = slotW
 window.TabBar = make("Frame", {
 Name = "TabBar",
@@ -1747,8 +1796,8 @@ BorderSizePixel = 0,
 }, window.Header)
 window.PrevButton = make("TextButton", {
 Name = "PrevTabButton",
-Size = UDim2.fromOffset(30, 40),
-Position = UDim2.fromOffset(0, 3),
+Size = UDim2.fromOffset(26, 38),
+Position = UDim2.fromOffset(0, 4),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
@@ -1772,11 +1821,11 @@ TextXAlignment = Enum.TextXAlignment.Left,
 TextYAlignment = Enum.TextYAlignment.Center,
 TextTruncate = Enum.TextTruncate.AtEnd,
 Font = Enum.Font.GothamBold,
-TextSize = 15,
+TextSize = 13,
 TextColor3 = theme.Text,
 }, window.TabBar)
-corner(tabButton, 12)
-padding(tabButton, 42, 10, 0, 0)
+corner(tabButton, 11)
+padding(tabButton, 35, 8, 0, 0)
 window.TabSlotWidgets[slot] = { Holder = nil, Recolor = nil, Tab = nil }
 table.insert(window.TabButtons, tabButton)
 local capturedSlot = slot
@@ -1787,8 +1836,8 @@ end)
 end
 window.NextButton = make("TextButton", {
 Name = "NextTabButton",
-Size = UDim2.fromOffset(30, 40),
-Position = UDim2.fromOffset(38 + 3 * (slotW + 8), 3),
+Size = UDim2.fromOffset(26, 38),
+Position = UDim2.fromOffset(32 + 3 * (slotW + 6), 4),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 AutoButtonColor = false,
@@ -1999,12 +2048,24 @@ end)
 window:Connect(window.MinimizeButton.MouseButton1Click, function()
 window:SetCollapsed(not window.Collapsed)
 end)
-window:Connect(UserInputService.InputBegan, function(input)
-if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape then
+window:Connect(UserInputService.InputBegan, function(input, gameProcessedEvent)
+if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+if input.KeyCode == Enum.KeyCode.Escape then
 window:CloseSearch()
 window:CloseConfigMenu()
 window:_CloseDropdownPopup()
 window:CloseConfigModal()
+return
+end
+if gameProcessedEvent or window.ActiveKeybindCapture then return end
+local focused = nil
+pcall(function()
+focused = UserInputService:GetFocusedTextBox()
+end)
+if focused then return end
+local toggleKey = window:Get("menuToggleKey")
+if toggleKey and input.KeyCode == toggleKey then
+window:SetVisible(not window.Main.Visible)
 end
 end)
 local dragButtons = { window.ConfigButton, window.SearchButton, window.MinimizeButton, window.CloseButton, window.PrevButton, window.NextButton }
@@ -2058,8 +2119,10 @@ writefile(path, table.concat(lines or {}, "\n"))
 end)
 return ok and path or nil
 end
-local function buildEspPreview(window, canvas, flags, outlineStrokes)
-local cyan = window.Theme.Cyan
+local function buildAvatarPreview(window, canvas, flags, options)
+options = options or {}
+local theme = window.Theme
+local cyan = theme.Cyan
 for i = 1, 10 do
 make("Frame", {
 Size = UDim2.new(0, 1, 1, 0),
@@ -2078,153 +2141,266 @@ BackgroundTransparency = 0.55,
 BorderSizePixel = 0,
 }, canvas)
 end
-make("Frame", {
-Size = UDim2.fromOffset(2, 150),
-Position = UDim2.new(0.5, 0, 0, 8),
-AnchorPoint = Vector2.new(0.5, 0),
-BackgroundColor3 = cyan,
-BackgroundTransparency = 0.35,
+local viewport = make("ViewportFrame", {
+Name = "AvatarViewport",
+Size = UDim2.fromScale(1, 1),
+BackgroundTransparency = 1,
 BorderSizePixel = 0,
+Ambient = Color3.fromRGB(215, 215, 215),
+LightColor = Color3.fromRGB(255, 246, 226),
+ImageTransparency = 0,
 }, canvas)
-local rig = make("Frame", {
-Name = "PreviewCharacter",
-Size = UDim2.fromOffset(220, 330),
-Position = UDim2.fromScale(0.5, 0.53),
+local worldModel = nil
+pcall(function()
+worldModel = Instance.new("WorldModel")
+end)
+if not worldModel then
+worldModel = Instance.new("Model")
+end
+worldModel.Name = "AvatarWorld"
+worldModel.Parent = viewport
+local camera = make("Camera", {
+Name = "PreviewCamera",
+FieldOfView = 50,
+}, viewport)
+viewport.CurrentCamera = camera
+local statusLabel = make("TextLabel", {
+Name = "StatusLabel",
+Size = UDim2.new(1, -40, 0, 28),
+Position = UDim2.fromScale(0.5, 0.5),
 AnchorPoint = Vector2.new(0.5, 0.5),
 BackgroundTransparency = 1,
+Text = "等待角色加载...",
+Font = Enum.Font.GothamBold,
+TextSize = 14,
+TextColor3 = theme.Muted,
+Visible = false,
 }, canvas)
-local function bodyPart(w, h, x, y, color, parent)
-local part = make("Frame", {
-Size = UDim2.fromOffset(w, h),
-Position = UDim2.fromOffset(x, y),
-BackgroundColor3 = color or Color3.fromRGB(68, 76, 86),
-BackgroundTransparency = 0.22,
-BorderSizePixel = 0,
-}, parent or rig)
-corner(part, 4)
-local s = stroke(part, cyan, 1.6, 0)
-table.insert(outlineStrokes, s)
-return part
-end
-local head = bodyPart(46, 44, 87, 38, Color3.fromRGB(220, 206, 176))
-bodyPart(50, 13, 85, 32, Color3.fromRGB(128, 80, 44), rig)
-bodyPart(10, 12, 84, 40, Color3.fromRGB(128, 80, 44), rig)
-bodyPart(10, 12, 126, 40, Color3.fromRGB(128, 80, 44), rig)
-make("Frame", { Size = UDim2.fromOffset(4, 5), Position = UDim2.fromOffset(11, 20), BackgroundColor3 = Color3.fromRGB(42, 36, 30), BorderSizePixel = 0 }, head)
-make("Frame", { Size = UDim2.fromOffset(4, 5), Position = UDim2.fromOffset(31, 20), BackgroundColor3 = Color3.fromRGB(42, 36, 30), BorderSizePixel = 0 }, head)
-make("Frame", { Size = UDim2.fromOffset(12, 2), Position = UDim2.fromOffset(17, 31), BackgroundColor3 = Color3.fromRGB(72, 62, 52), BorderSizePixel = 0 }, head)
-bodyPart(68, 80, 76, 86, Color3.fromRGB(58, 66, 78))
-bodyPart(24, 78, 48, 88, Color3.fromRGB(64, 72, 82))
-bodyPart(24, 78, 148, 88, Color3.fromRGB(64, 72, 82))
-bodyPart(30, 82, 77, 170, Color3.fromRGB(38, 42, 50))
-bodyPart(30, 82, 113, 170, Color3.fromRGB(38, 42, 50))
-local skeleton = make("Frame", {
-Name = "Skeleton",
-Size = UDim2.fromOffset(220, 330),
+local boxGroup, cornersGroup, skeletonGroup, healthGroup, nameLabel, distLabel, tagLabel
+if flags ~= nil then
+boxGroup = make("Frame", {
+Name = "EspBoxGroup",
+Size = UDim2.fromScale(0.44, 0.72),
+Position = UDim2.fromScale(0.5, 0.51),
+AnchorPoint = Vector2.new(0.5, 0.5),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
-}, rig)
-bar(skeleton, 78, 2.2, 110, 116, cyan, 0)
-bar(skeleton, 2.2, 74, 110, 150, cyan, 0)
-bar(skeleton, 44, 2.2, 70, 124, cyan, 10)
-bar(skeleton, 44, 2.2, 150, 124, cyan, -10)
-bar(skeleton, 78, 2.2, 92, 210, cyan, 84)
-bar(skeleton, 78, 2.2, 128, 210, cyan, -84)
-skeleton.ZIndex = 3
-local cornersGroup = make("Frame", {
+}, canvas)
+cornersGroup = make("Frame", {
 Name = "CornerBox",
-Size = UDim2.fromOffset(220, 330),
+Size = UDim2.fromScale(1, 1),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
-}, rig)
-local left, top, right, bottom = 24, 20, 196, 266
-local len, thick = 26, 3
-bar(cornersGroup, len, thick, left + len / 2, top, cyan, 0)
-bar(cornersGroup, thick, len, left, top + len / 2, cyan, 0)
-bar(cornersGroup, len, thick, right - len / 2, top, cyan, 0)
-bar(cornersGroup, thick, len, right, top + len / 2, cyan, 0)
-bar(cornersGroup, len, thick, left + len / 2, bottom, cyan, 0)
-bar(cornersGroup, thick, len, left, bottom - len / 2, cyan, 0)
-bar(cornersGroup, len, thick, right - len / 2, bottom, cyan, 0)
-bar(cornersGroup, thick, len, right, bottom - len / 2, cyan, 0)
-local healthGroup = make("Frame", {
-Name = "HealthBar",
-Size = UDim2.fromOffset(34, 168),
-Position = UDim2.fromOffset(-2, 96),
+}, boxGroup)
+local function seg(size, pos, anchor)
+return make("Frame", {
+Size = size,
+Position = pos,
+AnchorPoint = anchor or Vector2.new(0, 0),
+BackgroundColor3 = cyan,
+BorderSizePixel = 0,
+}, cornersGroup)
+end
+local L, T = UDim.new(0, 24), UDim.new(0, 2.5)
+seg(UDim2.new(L.Scale, L.Offset, T.Scale, T.Offset), UDim2.new(0, 0, 0, 0))
+seg(UDim2.new(T.Scale, T.Offset, L.Scale, L.Offset), UDim2.new(0, 0, 0, 0))
+seg(UDim2.new(L.Scale, L.Offset, T.Scale, T.Offset), UDim2.new(1, 0, 0, 0), Vector2.new(1, 0))
+seg(UDim2.new(T.Scale, T.Offset, L.Scale, L.Offset), UDim2.new(1, 0, 0, 0), Vector2.new(1, 0))
+seg(UDim2.new(L.Scale, L.Offset, T.Scale, T.Offset), UDim2.new(0, 0, 1, 0), Vector2.new(0, 1))
+seg(UDim2.new(T.Scale, T.Offset, L.Scale, L.Offset), UDim2.new(0, 0, 1, 0), Vector2.new(0, 1))
+seg(UDim2.new(L.Scale, L.Offset, T.Scale, T.Offset), UDim2.new(1, 0, 1, 0), Vector2.new(1, 1))
+seg(UDim2.new(T.Scale, T.Offset, L.Scale, L.Offset), UDim2.new(1, 0, 1, 0), Vector2.new(1, 1))
+skeletonGroup = make("Frame", {
+Name = "SkeletonOverlay",
+Size = UDim2.fromScale(1, 1),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
-}, rig)
+}, boxGroup)
+make("Frame", { Size = UDim2.new(0, 2, 0.64, 0), Position = UDim2.fromScale(0.5, 0.48), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = cyan, BorderSizePixel = 0 }, skeletonGroup)
+make("Frame", { Size = UDim2.new(0.56, 0, 0, 2), Position = UDim2.fromScale(0.5, 0.2), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = cyan, BorderSizePixel = 0 }, skeletonGroup)
+make("Frame", { Size = UDim2.new(0, 2, 0.3, 0), Position = UDim2.fromScale(0.4, 0.82), AnchorPoint = Vector2.new(0.5, 0.5), Rotation = 12, BackgroundColor3 = cyan, BorderSizePixel = 0 }, skeletonGroup)
+make("Frame", { Size = UDim2.new(0, 2, 0.3, 0), Position = UDim2.fromScale(0.6, 0.82), AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -12, BackgroundColor3 = cyan, BorderSizePixel = 0 }, skeletonGroup)
+healthGroup = make("Frame", {
+Name = "HealthOverlay",
+Size = UDim2.new(0, 14, 1, 0),
+Position = UDim2.new(0, -8, 0, 0),
+AnchorPoint = Vector2.new(1, 0),
+BackgroundTransparency = 1,
+BorderSizePixel = 0,
+}, boxGroup)
 make("Frame", {
-Size = UDim2.fromOffset(5, 150),
-Position = UDim2.fromOffset(20, 14),
-BackgroundColor3 = Color3.fromRGB(22, 26, 32),
+Size = UDim2.new(0, 4, 1, 0),
+Position = UDim2.new(1, 0, 0, 0),
+AnchorPoint = Vector2.new(1, 0),
+BackgroundColor3 = Color3.fromRGB(20, 24, 28),
 BorderSizePixel = 0,
 }, healthGroup)
 make("Frame", {
-Size = UDim2.fromOffset(5, 128),
-Position = UDim2.fromOffset(20, 36),
+Size = UDim2.new(0, 4, 0.92, 0),
+Position = UDim2.new(1, 0, 1, 0),
+AnchorPoint = Vector2.new(1, 1),
 BackgroundColor3 = cyan,
 BorderSizePixel = 0,
 }, healthGroup)
-make("TextLabel", {
-Size = UDim2.fromOffset(34, 20),
-Position = UDim2.fromOffset(-6, 0),
-BackgroundTransparency = 1,
-Text = "100",
-Font = Enum.Font.GothamBold,
-TextSize = 11,
-TextColor3 = cyan,
-}, healthGroup)
-local nameLabel = make("TextLabel", {
+nameLabel = make("TextLabel", {
 Name = "NameLabel",
-Size = UDim2.fromOffset(150, 22),
-Position = UDim2.fromOffset(35, 14),
+Size = UDim2.fromOffset(200, 22),
+Position = UDim2.new(0.5, 0, 0, -10),
+AnchorPoint = Vector2.new(0.5, 1),
 BackgroundTransparency = 1,
-Text = "示例玩家",
+Text = "本地角色",
 Font = Enum.Font.GothamBold,
 TextSize = 12,
 TextColor3 = cyan,
-}, rig)
-local distLabel = make("TextLabel", {
+}, boxGroup)
+distLabel = make("TextLabel", {
 Name = "DistanceLabel",
-Size = UDim2.fromOffset(150, 22),
-Position = UDim2.fromOffset(35, 284),
+Size = UDim2.fromOffset(200, 22),
+Position = UDim2.new(0.5, 0, 1, 10),
+AnchorPoint = Vector2.new(0.5, 0),
 BackgroundTransparency = 1,
-Text = "[ 508 格 ]",
+Text = "[ 克隆预览 ]",
 Font = Enum.Font.GothamBold,
 TextSize = 12,
 TextColor3 = cyan,
-}, rig)
-local tagLabel = make("TextLabel", {
-Size = UDim2.fromOffset(150, 20),
-Position = UDim2.fromOffset(35, -8),
+}, boxGroup)
+tagLabel = make("TextLabel", {
+Name = "TagLabel",
+Size = UDim2.fromOffset(200, 18),
+Position = UDim2.new(0.5, 0, 1, -18),
+AnchorPoint = Vector2.new(0.5, 1),
 BackgroundTransparency = 1,
-Text = "PLAYER",
+Text = options.TagText or "PLAYER",
 Font = Enum.Font.GothamBold,
 TextSize = 10,
-TextColor3 = window.Theme.Muted,
-}, rig)
-return function()
+TextColor3 = theme.Muted,
+}, boxGroup)
+end
+local currentClone = nil
+local function stripUnsafe(root)
+for _, child in ipairs(root:GetChildren()) do
+if child:IsA("Script") or child:IsA("LocalScript") or child:IsA("ModuleScript") then
+pcall(function() child:Destroy() end)
+elseif child:IsA("Tool") then
+pcall(function() child:Destroy() end)
+else
+if child:IsA("BasePart") then
+pcall(function()
+child.Anchored = true
+child.CanCollide = false
+child.CanTouch = false
+child.LocalTransparencyModifier = 0
+end)
+end
+stripUnsafe(child)
+end
+end
+end
+local function refreshModel()
+if window.Destroyed or not canvas.Parent then return false end
+local player = Players.LocalPlayer
+local character = player and player.Character
+if currentClone then
+pcall(function() currentClone:Destroy() end)
+currentClone = nil
+end
+if not character then
+statusLabel.Text = "等待角色加载..."
+statusLabel.Visible = true
+viewport.Visible = false
+return false
+end
+local ok, clone = pcall(function()
+return character:Clone()
+end)
+if not ok or not clone then
+statusLabel.Text = "角色尚未就绪，稍后自动重试"
+statusLabel.Visible = true
+viewport.Visible = false
+return false
+end
+stripUnsafe(clone)
+pcall(function()
+clone:PivotTo(CFrame.new(0, 0, 0))
+end)
+clone.Parent = worldModel
+currentClone = clone
+local center = Vector3.new(0, 0, 0)
+local size = Vector3.new(4, 5.4, 2)
+local okBox, boxCf, boxSize = pcall(function()
+return clone:GetBoundingBox()
+end)
+if okBox and boxCf and boxSize then
+center = boxCf.Position
+size = boxSize
+end
+local fov = 50
+camera.FieldOfView = fov
+local distance = (size.Y / 0.74) / (2 * math.tan(math.rad(fov / 2)))
+distance = clamp(distance, 4, 20)
+local camPos = center + Vector3.new(0, 0, -distance)
+pcall(function()
+camera.CFrame = CFrame.lookAt(camPos, center)
+end)
+if nameLabel then
+nameLabel.Text = tostring(player.Name or "本地角色")
+end
+viewport.Visible = true
+statusLabel.Visible = false
+return true
+end
+local refreshFlags = nil
+if flags ~= nil then
+refreshFlags = function()
 local master = flags.Master ~= false
-cornersGroup.Visible = master and flags.Corners ~= false
-nameLabel.Visible = master and flags.Name ~= false
-healthGroup.Visible = master and flags.Health ~= false
-distLabel.Visible = master and flags.Distance ~= false
-skeleton.Visible = master and flags.Skeleton ~= false
-tagLabel.Visible = master and flags.Players ~= false
-rig.Visible = flags.Avatar ~= false
-for _, s in ipairs(outlineStrokes) do
-s.Transparency = (master and flags.Outline ~= false) and 0 or 1
+if boxGroup then boxGroup.Visible = true end
+if cornersGroup then cornersGroup.Visible = master and flags.Corners ~= false end
+if nameLabel then nameLabel.Visible = master and flags.Name ~= false end
+if healthGroup then healthGroup.Visible = master and flags.Health ~= false end
+if distLabel then distLabel.Visible = master and flags.Distance ~= false end
+if skeletonGroup then skeletonGroup.Visible = master and flags.Skeleton ~= false end
+if tagLabel then tagLabel.Visible = master and flags.Players ~= false end
 end
+refreshFlags()
 end
+refreshModel()
+task.delay(0.8, function()
+if not currentClone and not window.Destroyed then
+refreshModel()
+end
+end)
+local player = Players.LocalPlayer
+if player and player.CharacterAdded then
+window:Connect(player.CharacterAdded, function()
+task.defer(function()
+if not window.Destroyed then
+task.delay(0.3, function()
+if not window.Destroyed then refreshModel() end
+end)
+end
+end)
+end)
+end
+return {
+Viewport = viewport,
+WorldModel = worldModel,
+Camera = camera,
+BoxGroup = boxGroup,
+RefreshModel = refreshModel,
+RefreshFlags = refreshFlags,
+GetClone = function()
+return currentClone
+end,
+}
 end
 function AsterUI.Demo(options)
 options = options or {}
 local window = AsterUI.Create({
 Name = options.Name or "Aster",
-Width = options.Width or 980,
-Height = options.Height or 706,
+Width = options.Width or 820,
+Height = options.Height or 620,
 Theme = options.Theme,
+ToggleKey = options.ToggleKey,
 OnConfigChange = options.OnConfigChange,
 })
 local tab1 = window:Tab("视觉", { Icon = "eye" })
@@ -2233,76 +2409,99 @@ local flags = {
 Master = true, Players = true, NPC = true, Corners = true, Name = true,
 Health = true, Distance = true, Occlusion = true, Outline = true, Skeleton = true,
 }
-local outlineStrokes = {}
-local refreshPreview
-espSection:Toggle("ESP", true, function(v) flags.Master = v; if refreshPreview then refreshPreview() end end, { Key = "espMaster" })
-espSection:Toggle("玩家", true, function(v) flags.Players = v; if refreshPreview then refreshPreview() end end, { Key = "espPlayers" })
+local refreshFlags
+espSection:Toggle("ESP", true, function(v) flags.Master = v; if refreshFlags then refreshFlags() end end, { Key = "espMaster" })
+espSection:Toggle("玩家", true, function(v) flags.Players = v; if refreshFlags then refreshFlags() end end, { Key = "espPlayers" })
 espSection:Toggle("NPC / 僵尸", true, function(v) flags.NPC = v end, { Key = "espNpc" })
-espSection:Toggle("四角方框", true, function(v) flags.Corners = v; if refreshPreview then refreshPreview() end end, { Key = "espCorners" })
-espSection:Toggle("名称", true, function(v) flags.Name = v; if refreshPreview then refreshPreview() end end, { Key = "espName" })
-espSection:Toggle("血条", true, function(v) flags.Health = v; if refreshPreview then refreshPreview() end end, { Key = "espHealth" })
-espSection:Toggle("距离", true, function(v) flags.Distance = v; if refreshPreview then refreshPreview() end end, { Key = "espDistance" })
+espSection:Toggle("四角方框", true, function(v) flags.Corners = v; if refreshFlags then refreshFlags() end end, { Key = "espCorners" })
+espSection:Toggle("名称", true, function(v) flags.Name = v; if refreshFlags then refreshFlags() end end, { Key = "espName" })
+espSection:Toggle("血条", true, function(v) flags.Health = v; if refreshFlags then refreshFlags() end end, { Key = "espHealth" })
+espSection:Toggle("距离", true, function(v) flags.Distance = v; if refreshFlags then refreshFlags() end end, { Key = "espDistance" })
 espSection:Toggle("掩体判断", false, function(v) flags.Occlusion = v end, { Key = "espOcclusion" })
-espSection:Toggle("角色描边", true, function(v) flags.Outline = v; if refreshPreview then refreshPreview() end end, { Key = "espOutline" })
-espSection:Toggle("骨骼", true, function(v) flags.Skeleton = v; if refreshPreview then refreshPreview() end end, { Key = "espSkeleton" })
+espSection:Toggle("角色描边", true, function(v) flags.Outline = v end, { Key = "espOutline" })
+espSection:Toggle("骨骼", true, function(v) flags.Skeleton = v; if refreshFlags then refreshFlags() end end, { Key = "espSkeleton" })
+local menuSection = tab1:Section("菜单设置", { Side = "Left", Icon = "sliders" })
+menuSection:Keybind("菜单显隐快捷键", options.ToggleKey or Enum.KeyCode.RightShift, nil, { Key = "menuToggleKey" })
+menuSection:Label("默认 RightShift 开关菜单；在文本框输入时不会误触。")
 local previewObj = tab1:SetPreview("透视预览", function(canvas)
-refreshPreview = buildEspPreview(window, canvas, flags, outlineStrokes)
-refreshPreview()
+local data = buildAvatarPreview(window, canvas, flags, { TagText = "LOCAL PLAYER" })
+refreshFlags = data.RefreshFlags
+return data
 end, { Icon = "eye" })
-window.PreviewRef = { Panel = previewObj.Panel, Canvas = previewObj.Canvas, Flags = flags }
-local tab2 = window:Tab("静默瞄准", { Icon = "crosshair" })
-local aimSection = tab2:Section("瞄准参数", { Side = "Left", Icon = "crosshair" })
-local fovCircle
-aimSection:Toggle("启用自瞄", false, nil, { Key = "aimEnabled" })
-aimSection:Slider("FOV 半径", 40, 260, 110, function(v)
-if fovCircle then
-fovCircle.Size = UDim2.fromOffset(v * 2, v * 2)
-end
-end, { Step = 1, Key = "aimFov" })
-aimSection:Slider("平滑度", 0, 100, 35, nil, { Step = 1, Key = "aimSmooth" })
-aimSection:Dropdown("优先部位", { "头部", "上半身", "自动" }, "头部", nil, { Key = "aimPart" })
-aimSection:Keybind("瞄准按键", Enum.KeyCode.Q, nil, { Key = "aimKey" })
-aimSection:TextBox("自定义备注", "", nil, { Key = "aimNote", Placeholder = "备注文本" })
-tab2:SetPreview("FOV 预览", function(canvas)
-local ring = make("Frame", {
-Size = UDim2.fromOffset(220, 220),
-Position = UDim2.fromScale(0.5, 0.52),
-AnchorPoint = Vector2.new(0.5, 0.5),
-BackgroundTransparency = 1,
-BorderSizePixel = 0,
-}, canvas)
-corner(ring, 999)
-stroke(ring, window.Theme.Accent, 2, 0.05)
-fovCircle = ring
-local target = make("Frame", {
-Size = UDim2.fromOffset(54, 96),
-Position = UDim2.fromScale(0.58, 0.52),
-AnchorPoint = Vector2.new(0.5, 0.5),
-BackgroundColor3 = Color3.fromRGB(64, 70, 82),
-BorderSizePixel = 0,
-}, canvas)
-corner(target, 8)
-stroke(target, window.Theme.Cyan, 1.6, 0)
-end, { Icon = "crosshair" })
-local tab3 = window:Tab("航空", { Icon = "compass" })
-local moveSection = tab3:Section("移动设置", { Side = "Left", Icon = "compass" })
-moveSection:Toggle("飞行模式", false, nil, { Key = "flyEnabled" })
-moveSection:Slider("飞行速度", 10, 200, 50, nil, { Step = 1, Key = "flySpeed" })
-moveSection:Keybind("飞行开关按键", Enum.KeyCode.E, nil, { Key = "flyKey" })
-local flyRight = tab3:Section("快捷操作", { Side = "Right", Icon = "sliders" })
-flyRight:Button("重置为默认参数", function()
-window:SelectConfig("Default")
-window:Notify("已恢复 Default 配置")
+window.PreviewRef = {
+Panel = previewObj.Panel,
+Canvas = previewObj.Canvas,
+Viewport = previewObj.PreviewData and previewObj.PreviewData.Viewport or nil,
+RefreshModel = previewObj.Refresh,
+Flags = flags,
+PreviewData = previewObj.PreviewData,
+}
+local tab2 = window:Tab("示例页2", { Icon = "sliders" })
+local ex1 = tab2:Section("示例分类一", { Side = "Left", Icon = "sliders" })
+ex1:Toggle("示例开关A", true, nil, { Key = "exToggleA" })
+ex1:Toggle("示例开关B", false, nil, { Key = "exToggleB" })
+ex1:Slider("示例滑块", 0, 100, 40, nil, { Step = 1, Key = "exSlider" })
+ex1:Button("示例按钮", function()
+window:Notify("示例按钮回调")
 end)
-local tab4 = window:Tab("玩家", { Icon = "user" })
-tab4:Section("玩家列表", { Side = "Left", Icon = "user" }):Button("添加当前选中目标", function()
-window:Notify("目标已记录")
+tab2:SetPreview("示例预览", function(canvas)
+return buildAvatarPreview(window, canvas, nil)
+end, { Icon = "eye" })
+local tab3 = window:Tab("示例页3", { Icon = "gem" })
+local ex2 = tab3:Section("示例分类二", { Side = "Left", Icon = "gem" })
+ex2:Dropdown("示例下拉", { "选项A", "选项B", "选项C" }, "选项A", nil, { Key = "exDropdown" })
+ex2:Keybind("示例按键", Enum.KeyCode.Q, nil, { Key = "exKeybind" })
+ex2:TextBox("示例输入", "", nil, { Key = "exText", Placeholder = "输入示例文本" })
+ex2:Slider("示例数值", 0, 10, 5, nil, { Step = 1, Key = "exNumber" })
+tab3:SetPreview("示例预览", function(canvas)
+return buildAvatarPreview(window, canvas, nil)
+end, { Icon = "eye" })
+local tab4 = window:Tab("示例页4", { Icon = "gem" })
+tab4:Section("示例分类三", { Side = "Left", Icon = "gem" }):Button("示例按钮A", function()
+window:Notify("示例页4")
 end)
-local tab5 = window:Tab("设置", { Icon = "sliders" })
-tab5:Section("界面设置", { Side = "Left", Icon = "sliders" }):Keybind("菜单显隐快捷键", Enum.KeyCode.RightShift, nil, { Key = "uiToggleKey" })
+local tab5 = window:Tab("示例页5", { Icon = "gem" })
+tab5:Section("示例分类四", { Side = "Left", Icon = "gem" }):Toggle("示例开关C", false, nil, { Key = "exToggleC" })
 return window
 end
 AsterUI.Window = nil
+local noAutoRun = false
+if type(getgenv) == "function" then
+pcall(function()
+noAutoRun = getgenv().ASTER_NO_AUTORUN == true
+end)
+end
+if type(_G) == "table" and rawget(_G, "ASTER_NO_AUTORUN") == true then
+noAutoRun = true
+end
+if not noAutoRun then
+local oldInstances = {}
+if type(getgenv) == "function" then
+pcall(function()
+local old = getgenv().AsterUI
+if type(old) == "table" then table.insert(oldInstances, old) end
+end)
+end
+if type(_G) == "table" then
+pcall(function()
+local old = rawget(_G, "AsterUI")
+if type(old) == "table" then table.insert(oldInstances, old) end
+end)
+end
+for _, old in ipairs(oldInstances) do
+if old ~= AsterUI and type(old.DestroyAll) == "function" then
+pcall(function() old.DestroyAll() end)
+end
+end
+local cleanContainer = chooseContainer()
+if cleanContainer then
+for _, child in ipairs(cleanContainer:GetChildren()) do
+if child:IsA("ScreenGui") and child.Name == "AsterNativeUI" then
+pcall(function() child:Destroy() end)
+end
+end
+end
+end
 if type(getgenv) == "function" then
 pcall(function()
 getgenv().AsterUI = AsterUI
@@ -2315,18 +2514,9 @@ _G.AsterUI = AsterUI
 _G.NativeUI = AsterUI
 end)
 end
-local noAutoRun = false
-if type(getgenv) == "function" then
-pcall(function()
-noAutoRun = getgenv().ASTER_NO_AUTORUN == true
-end)
-end
-if type(_G) == "table" and rawget(_G, "ASTER_NO_AUTORUN") == true then
-noAutoRun = true
-end
 if not noAutoRun then
 AsterUI.DestroyAll()
-AsterUI.Window = AsterUI.Demo({ Name = "Aster", Width = 980, Height = 706 })
-AsterUI.Window:Notify("Aster 已加载")
+AsterUI.Window = AsterUI.Demo({ Name = "Aster", Width = 820, Height = 620 })
+AsterUI.Window:Notify("Aster 已加载 · " .. keyName(AsterUI.Window:Get("menuToggleKey")) .. " 显隐菜单")
 end
 return AsterUI
