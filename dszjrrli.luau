@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.14.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.15.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -5525,54 +5525,6 @@ function Core.melee(base,scale)
     end
     return definition(base,0),cuts
 end
-Core.speedModes=table.freeze({"Burst","Stride","Mach","Hyper"})
-function Core.speedSettings(st)
-    for key,limits in pairs({ssSpeedScale={0.5,3},ssEntry={50,600},ssAccelScale={0.5,5},ssStrideAt={0.1,10},ssMachAt={0.2,20},ssHyperAt={0.3,30},
-        ssTurnScale={0.5,4},ssBrakeScale={0.5,4},ssStopTime={0.08,1.5},ssDriftTurn={0.05,1},ssDriftHold={0,10},ssDriftTime={0.25,2}}) do
-        local value=st[key]
-        assert(Core.finite(value) and value>=limits[1] and value<=limits[2],"超级速度参数无效："..key)
-    end
-    assert(st.ssStrideAt<st.ssMachAt and st.ssMachAt<st.ssHyperAt,"升档时间需要 Stride < Mach < Hyper")
-    assert(table.find(Core.speedModes,st.ssMaxStage),"最高自动档无效")
-end
-function Core.superSpeed(native,st)
-    Core.speedSettings(st)
-    assert(type(native.TUNING)=="table" and type(native.TUNING.Stages)=="table" and type(native.POWERSLIDE)=="table","超级速度规则布局不匹配")
-    local tuning,stages,drift=table.clone(native.TUNING),table.clone(native.TUNING.Stages),table.clone(native.POWERSLIDE)
-    tuning.Stages=stages
-    for _,name in ipairs(Core.speedModes) do
-        local source=stages[name]
-        assert(type(source)=="table" and Core.finite(source.Top) and source.Top>0 and Core.finite(source.Accel),"超级速度档位布局不匹配："..name)
-        stages[name]=table.clone(source)
-        if st.ssMotion then
-            stages[name].Top=source.Top*st.ssSpeedScale
-            stages[name].Accel=source.Accel*st.ssAccelScale
-        end
-    end
-    if st.ssMotion then stages.Burst.Entry=st.ssEntry end
-    if st.ssShift then tuning.StrideAt=st.ssStrideAt;tuning.MachAt=st.ssMachAt;tuning.HyperAt=st.ssHyperAt end
-    if st.ssHandling then
-        assert(Core.finite(tuning.BrakeTime) and tuning.BrakeTime>0 and Core.finite(tuning.BrakeLeast) and Core.finite(tuning.BrakeTap),"刹车参数布局不匹配")
-        local ratio=st.ssStopTime/tuning.BrakeTime
-        tuning.BrakeTime=st.ssStopTime;tuning.BrakeLeast*=ratio;tuning.BrakeTap*=ratio
-        tuning.Brake*=st.ssBrakeScale;tuning.Turn*=st.ssTurnScale
-        drift.Turn=st.ssDriftTurn;drift.Held=st.ssDriftHold
-    end
-    return {Tuning=tuning,Stages=stages,Drift=drift,MaxStage=st.ssShift and st.ssMaxStage or "Hyper",DriftTime=st.ssHandling and st.ssDriftTime or 1}
-end
-function Core.speedStage(held,definition,boosted)
-    local tuning=definition.Tuning
-    local stage=held>=tuning.HyperAt and boosted and "Hyper" or held>=tuning.MachAt and "Mach" or held>=tuning.StrideAt and "Stride" or "Burst"
-    local maximum=table.find(Core.speedModes,definition.MaxStage)
-    local rank=table.find(Core.speedModes,stage)
-    return rank>maximum and definition.MaxStage or stage
-end
-function Core.speedSkid(speed,burst,definition)
-    local tuning=definition.Tuning
-    if burst then return tuning.BrakeTap end
-    local pace=math.clamp((speed-tuning.Carry)/math.max(tuning.Stages.Mach.Top-tuning.Carry,0.001),0,1)
-    return tuning.BrakeLeast+(tuning.BrakeTime-tuning.BrakeLeast)*pace
-end
 function Core.profileKey(value)
     assert(type(value)=="string","配置名称必须为文本")
     local name=value:match("^%s*(.-)%s*$")
@@ -5590,9 +5542,6 @@ function Core.profileFromFile(path)
     local ok,canonical,file=pcall(Core.profileKey,name)
     if not ok or file~=basename then return nil end
     return canonical
-end
-function Core.heartSettings(settings)
-    assert(Core.finite(settings.heartBpm) and settings.heartBpm>=70 and settings.heartBpm<=200,"本地固定心率必须为 70–200 BPM")
 end
 function Core.taskPoint(target)
     if type(target) == "table" and Core.finite(target.X) and Core.finite(target.Y) and Core.finite(target.Z) then
@@ -8358,7 +8307,7 @@ return function(R)
     end
     R:every("motion/ground",0.03,function()
         if not R.settings.speed and not R.settings.jump and not R.settings.bhop and not R.navDestination then R:releaseGroundDrive();R.jumpHeld=false;return end
-        if R:blocked() or R.speedAbilityRunning and R:speedAbilityRunning() then R:releaseGroundDrive();R.jumpHeld=false;R:stopNavigation();return end
+        if R:blocked() then R:releaseGroundDrive();R.jumpHeld=false;R:stopNavigation();return end
         local character,humanoid,root=R:body()
         if not character or root.Anchored or character:GetAttribute("Vehicle")~=nil or humanoid.SeatPart or humanoid.PlatformStand then
             R:releaseGroundDrive();R:stopNavigation();R.jumpHeld=false;return
@@ -8444,7 +8393,7 @@ return function(R)
     end
     function R:navigate(point,stopDistance,forced)
         local character,humanoid,root=self:body()
-        if not root or self:blocked() or not (self.settings.autoNavigate or forced) or self.speedAbilityRunning and self:speedAbilityRunning() or not C.vector(point) then self:stopNavigation();return false end
+        if not root or self:blocked() or not (self.settings.autoNavigate or forced)  or not C.vector(point) then self:stopNavigation();return false end
         if (root.Position-point).Magnitude<=(stopDistance or 5) then self:stopNavigation();return true end
         for _,key in ipairs({Enum.KeyCode.W,Enum.KeyCode.A,Enum.KeyCode.S,Enum.KeyCode.D}) do
             if rawHeld(key) then self:stopNavigation();self.manualUntil=os.clock()+1.5;return false end
@@ -9112,177 +9061,6 @@ end
 
 end)()
 
-local InstallSuperSpeed = (function()
-return function(R)
-    local C=R.Core
-    local flags={"ssMotion","ssShift","ssHandling"}
-    local numbers={"ssSpeedScale","ssEntry","ssAccelScale","ssStrideAt","ssMachAt","ssHyperAt","ssMaxStage","ssTurnScale","ssBrakeScale","ssStopTime","ssDriftTurn","ssDriftHold","ssDriftTime"}
-    local function enabled()
-        return R.settings.ssMotion or R.settings.ssShift or R.settings.ssHandling
-    end
-    local function selection()
-        local result={}
-        for _,key in ipairs(flags) do result[key]=R.settings[key] end
-        for _,key in ipairs(numbers) do result[key]=R.settings[key] end
-        return result
-    end
-    local function owned(hook)
-        for _,ref in ipairs(hook.References) do
-            assert(debug.getupvalues(ref.Function)[ref.Index]==ref.Value,"超级速度引用已被其他代码接管")
-        end
-        for _,field in ipairs(hook.Fields) do
-            local source=field.Group=="Stage" and hook.Native.TUNING.Stages[field.Stage] or field.Group=="Tuning" and hook.Native.TUNING or hook.Native.POWERSLIDE
-            assert(source==field.Source and source[field.Key]==field.Original,"原生超级速度参数已更新，需重新适配："..field.Key)
-            assert(field.Object[field.Key]==field.Value,"超级速度私有参数已被其他代码修改："..field.Key)
-        end
-    end
-    local function synchronize(hook,nextDefinition)
-        owned(hook)
-        for _,field in ipairs(hook.Fields) do
-            local object=field.Group=="Stage" and nextDefinition.Stages[field.Stage] or nextDefinition[field.Group]
-            local value=object[field.Key]
-            if field.Value~=value then
-                field.Object[field.Key]=value;field.Value=value
-                assert(field.Object[field.Key]==value,"超级速度参数写入回读失败")
-            end
-        end
-        hook.Definition.MaxStage=nextDefinition.MaxStage
-        hook.Definition.DriftTime=nextDefinition.DriftTime
-    end
-    function R:restoreSuperSpeed()
-        local hook=self.superSpeedHook
-        if not hook then return true end
-        hook.Enabled=false
-        -- Neutralize owned private numeric fields first. A retained cached
-        -- table must not keep accelerating a run if a reference restore fails.
-        for _,field in ipairs(hook.Fields) do
-            pcall(function()
-                local source=field.Group=="Stage" and hook.Native.TUNING.Stages[field.Stage] or field.Group=="Tuning" and hook.Native.TUNING or hook.Native.POWERSLIDE
-                local value=type(source)=="table" and source[field.Key] or nil
-                if not C.finite(value) then value=field.Original end
-                if field.Object[field.Key]==field.Value then field.Object[field.Key]=value;field.Value=value end
-            end)
-        end
-        local failed={}
-        for i=#hook.References,1,-1 do
-            local ref=hook.References[i]
-            local ok=pcall(function()
-                if debug.getupvalues(ref.Function)[ref.Index]==ref.Value then
-                    debug.setupvalue(ref.Function,ref.Index,ref.Native)
-                    assert(debug.getupvalues(ref.Function)[ref.Index]==ref.Native,"超级速度引用恢复失败")
-                end
-            end)
-            if not ok then failed[#failed+1]=ref end
-        end
-        hook.References=failed
-        if #failed==0 then self.superSpeedHook=nil;return true end
-        self:issue("superSpeed/cleanup","部分超级速度引用未恢复，已停用私有参数")
-        return false
-    end
-    function R:speedAbilityRunning()
-        local character=self.Player.Character
-        local rules=self:module("SpeedRules")
-        if not character or not rules or type(rules.Get)~="function" then return false end
-        local ok,mode=pcall(rules.Get,character)
-        return ok and (mode=="Brake" or table.find(C.speedModes,mode)~=nil) or false
-    end
-    function R:updateSuperSpeed()
-        if not enabled() then assert(self:restoreSuperSpeed(),"超级速度引用恢复失败");self.status.SuperSpeed="已关闭";return end
-        C.speedSettings(self.settings)
-        if self:blocked() then assert(self:restoreSuperSpeed(),"超级速度引用恢复失败");self.status.SuperSpeed="菜单 / 输入 / 失焦时暂停适配";return end
-        local character=self:body()
-        if not character then assert(self:restoreSuperSpeed(),"超级速度引用恢复失败");self.status.SuperSpeed="等待角色";return end
-        local native=self:need("SpeedRules",{"CanRun","Get","StageAt","Skid","PowerslideTime"})
-        if not native.CanRun(character) then assert(self:restoreSuperSpeed(),"超级速度引用恢复失败");self.status.SuperSpeed="等待 ATrain 超级速度能力";return end
-        assert(type(debug.getupvalues)=="function" and type(debug.setupvalue)=="function","超级速度适配需要 debug.getupvalues / debug.setupvalue")
-        local client=self:need("SpeedClient",{"Heart","Speed","Toggle","Init"})
-        local options=selection()
-        local hook=self.superSpeedHook
-        if hook then
-            assert(hook.Enabled and hook.Native==native and hook.Client==client and native.TUNING==hook.NativeTuning and native.TUNING.Stages==hook.NativeStages and native.POWERSLIDE==hook.NativeDrift,"超级速度模块布局已改变")
-            owned(hook)
-            local changed=false
-            for key,value in pairs(options) do if hook.Settings[key]~=value then changed=true;break end end
-            if changed then
-                local ok,message=pcall(synchronize,hook,C.superSpeed(native,options))
-                if not ok then self:restoreSuperSpeed();error(message,0) end
-                hook.Settings=options
-            end
-            self.status.SuperSpeed="已接入 ATrain · 保留原生能力与服务器状态检查"
-            return
-        end
-        local definition=C.superSpeed(native,options)
-        hook={Native=native,NativeTuning=native.TUNING,NativeStages=native.TUNING.Stages,NativeDrift=native.POWERSLIDE,
-            Client=client,Proxy=table.clone(native),Definition=definition,Settings=options,References={},Fields={},Enabled=true}
-        hook.Proxy.TUNING=definition.Tuning;hook.Proxy.POWERSLIDE=definition.Drift
-        local function active()return hook.Enabled and self.running and enabled()end
-        hook.Proxy.StageAt=function(held,actor)
-            if not active() or not C.finite(held) then return native.StageAt(held,actor) end
-            local boosted=held>=definition.Tuning.HyperAt and native.StageAt(native.TUNING.HyperAt,actor)=="Hyper"
-            return C.speedStage(held,definition,boosted)
-        end
-        hook.Proxy.Skid=function(speed,burst)
-            if not active() or not C.finite(speed) then return native.Skid(speed,burst) end
-            return C.speedSkid(speed,burst,definition)
-        end
-        hook.Proxy.PowerslideTime=function(speed)
-            local duration=native.PowerslideTime(speed)
-            return active() and duration*definition.DriftTime or duration
-        end
-        local function fields(group,target,source,keys,stage)
-            for _,key in ipairs(keys) do
-                assert(C.finite(target[key]) and C.finite(source[key]),"超级速度数值布局不匹配："..key)
-                hook.Fields[#hook.Fields+1]={Object=target,Source=source,Key=key,Original=source[key],Value=target[key],Group=group,Stage=stage}
-            end
-        end
-        fields("Tuning",definition.Tuning,native.TUNING,{"StrideAt","MachAt","HyperAt","Turn","Brake","BrakeTime","BrakeLeast","BrakeTap"})
-        fields("Drift",definition.Drift,native.POWERSLIDE,{"Turn","Held"})
-        for _,stage in ipairs(C.speedModes) do fields("Stage",definition.Stages[stage],native.TUNING.Stages[stage],stage=="Burst" and {"Top","Accel","Entry"} or {"Top","Accel"},stage) end
-        local replacements={[native]=hook.Proxy,[native.TUNING]=definition.Tuning,[native.TUNING.Stages]=definition.Stages,[native.POWERSLIDE]=definition.Drift}
-        local counts={[native]=0,[native.TUNING]=0,[native.TUNING.Stages]=0,[native.POWERSLIDE]=0}
-        local functions,seen={},{}
-        for _,value in pairs(client) do if type(value)=="function" then functions[#functions+1]=value end end
-        local head,visited=1,0
-        while head<=#functions do
-            local fn=functions[head];head+=1
-            if not seen[fn] then
-                visited+=1;assert(visited<=400,"超级速度函数布局超出支持范围")
-                seen[fn]=true
-                local ok,values=pcall(debug.getupvalues,fn)
-                if ok and type(values)=="table" then
-                    for index,value in pairs(values) do
-                        if replacements[value] then
-                            assert(type(index)=="number","执行器上值索引格式不匹配")
-                            hook.References[#hook.References+1]={Function=fn,Index=index,Native=value,Value=replacements[value]}
-                            counts[value]+=1
-                        elseif type(value)=="function" and not seen[value] then functions[#functions+1]=value end
-                    end
-                end
-            end
-        end
-        for source,count in pairs(counts) do assert(count>0,"Client/SuperSpeed 缺少已确认的缓存引用："..tostring(source==native and "规则" or source==native.TUNING and "TUNING" or source==native.TUNING.Stages and "Stages" or "POWERSLIDE")) end
-        self.superSpeedHook=hook
-        local ok,message=pcall(function()
-            for _,ref in ipairs(hook.References) do
-                local current=debug.getupvalues(ref.Function)[ref.Index]
-                assert(current==ref.Native or current==ref.Value,"超级速度引用在接入期间改变")
-                debug.setupvalue(ref.Function,ref.Index,ref.Value)
-                assert(debug.getupvalues(ref.Function)[ref.Index]==ref.Value,"超级速度引用写入失败")
-            end
-        end)
-        if not ok then self:restoreSuperSpeed();error(message,0) end
-        self.status.SuperSpeed="已接入 ATrain · 保留原生能力与服务器状态检查"
-    end
-    local prior=R.onSetting
-    R.onSetting=function(self,name,value)
-        if prior then prior(self,name,value) end
-        if name:sub(1,2)=="ss" then C.speedSettings(self.settings);self:updateSuperSpeed() end
-    end
-    R:every("powers/superSpeed",0.2,function()R:updateSuperSpeed()end,flags)
-end
-
-end)()
-
 local InstallConfiguration = (function()
 return function(R,api)
     local C=R.Core
@@ -9334,9 +9112,7 @@ return function(R,api)
                 settings[key]=value
             end
         end
-        C.speedSettings(settings)
         C.fistSettings(settings)
-        C.heartSettings(settings)
         local route={}
         for i,point in ipairs(self.route or {}) do
             assert(i<=120 and C.vector(point),"巡逻路线格式无效")
@@ -9379,9 +9155,7 @@ return function(R,api)
                 nextSettings[key]=candidate;updates[key]=candidate
             end
         end
-        C.speedSettings(nextSettings)
         C.fistSettings(nextSettings)
-        C.heartSettings(nextSettings)
         local route={}
         assert(value.route==nil or type(value.route)=="table","巡逻路线格式无效")
         for i,point in ipairs(value.route or {}) do
@@ -9453,7 +9227,7 @@ local InstallStatus = (function()
 -- Collect game data on the runtime owner. GUI jobs receive immutable strings
 -- and never call game modules between protected Instance operations.
 return function(R,labels)
-    local keys={"status","job","gun","fist","melee","profile","speed","car"}
+    local keys={"status","job","gun","fist","melee","profile","car"}
     local applied={}
     local stats={collected=0,painted=0,writes=0,skipped=0,readFailures=0,writeFailures=0}
     local readErrors={}
@@ -9494,27 +9268,6 @@ return function(R,labels)
             if status.Ragebot then text..="\nRagebot："..tostring(status.Ragebot) end
             return text
         end,"枪械状态不可用")
-        frame.speed=read("speed",function()
-            local text=tostring(status.SuperSpeed or "适配已关闭")
-            if status.HeartLock then text..="\n"..tostring(status.HeartLock) end
-            local client,rules=R:module("SpeedClient"),R:module("SpeedRules")
-            if not client or not rules or type(client.Heart)~="function" or type(client.Speed)~="function" or type(rules.Bpm)~="function" or type(rules.Get)~="function" then return text end
-            local heart,raw,locked
-            if R.heartReading then heart,raw,locked=R:heartReading() else heart=client.Heart();raw=heart end
-            local velocity=client.Speed()
-            local character=R.Player.Character
-            local mode=character and rules.Get(character)
-            if not R.Core.finite(heart) or not R.Core.finite(velocity) then error("原生心率或速度无效") end
-            local bpm=rules.Bpm(heart)
-            assert(R.Core.finite(bpm),"原生 BPM 无效")
-            if locked then
-                assert(R.Core.finite(raw),"原生心率读数无效")
-                local originalBpm=rules.Bpm(raw)
-                assert(R.Core.finite(originalBpm),"原生 BPM 无效")
-                return text..string.format("\n%s · %.0f studs/s\n本地 %.0f BPM · 原生 %.0f BPM",tostring(mode or "未奔跑"),velocity,bpm,originalBpm)
-            end
-            return text..string.format("\n%s · %.0f studs/s · %.0f BPM",tostring(mode or "未奔跑"),velocity,bpm)
-        end,"超级速度状态不可用")
         frame.car=read("car",function()
             local drive=R:module("Drive")
             local car=drive and drive.GetCar()
@@ -9559,53 +9312,6 @@ return function(R,api)
     local C=R.Core
     local now=api and api.now or os.clock
     local driver=api and api.task or task
-    function R:restoreHeart()
-        local hook=self.heartHook
-        if not hook then self.status.HeartLock=nil;return true end
-        hook.Enabled=false
-        local ok=self.ledger:restore("heart")
-        if ok then self.heartHook=nil;self.status.HeartLock=nil;return true end
-        self:issue("heartLock/cleanup","本地心率读数接口未完全恢复，已停止固定")
-        return false
-    end
-    function R:heartReading()
-        local client=self:module("SpeedClient")
-        assert(client and type(client.Heart)=="function","等待原生心率接口")
-        local displayed=client.Heart()
-        local hook=self.heartHook
-        local locked=hook and hook.Enabled and self.settings.heartLock and client.Heart==hook.Proxy and self.Player.Character==hook.Character
-        return displayed,locked and hook.LastRaw or displayed,locked==true
-    end
-    function R:updateHeart()
-        C.heartSettings(self.settings)
-        if not self.settings.heartLock then assert(self:restoreHeart(),"本地心率读数接口恢复失败");self.status.HeartLock=nil;return end
-        local character=self:body()
-        if not character then assert(self:restoreHeart(),"本地心率读数接口恢复失败");self.status.HeartLock="固定读数：等待角色";return end
-        local client=self:need("SpeedClient",{"Heart"})
-        local rules=self:need("SpeedRules",{"Bpm"})
-        assert(type(rules.HEART)=="table" and C.finite(rules.HEART.Rest) and C.finite(rules.HEART.Max) and rules.HEART.Max>rules.HEART.Rest,"原生心率区间布局不匹配")
-        local hook=self.heartHook
-        if hook and hook.Character~=character then assert(self:restoreHeart(),"旧角色心率读数接口恢复失败");hook=nil end
-        if hook then
-            assert(hook.Enabled and hook.Client==client and hook.Rules==rules and hook.Rest==rules.HEART.Rest and hook.Max==rules.HEART.Max,"原生心率接口或区间已改变")
-            assert(client.Heart==hook.Proxy and self.ledger:owned("heart"),"心率读取接口已被其他代码接管")
-        else
-            hook={Client=client,Rules=rules,Character=character,Native=client.Heart,Rest=rules.HEART.Rest,Max=rules.HEART.Max,Enabled=true}
-            hook.Proxy=function(...)
-                local raw=hook.Native(...)
-                hook.LastRaw=raw
-                if not hook.Enabled or not self.running or not self.settings.heartLock or self.Player.Character~=hook.Character then return raw end
-                -- HeartMonitor calls Client.SuperSpeed.Heart(). Only its local
-                -- numeric read is changed. The server's H/R/T cache, Focus
-                -- heart costs and independent Attack event remain native.
-                return math.clamp((self.settings.heartBpm-hook.Rest)/(hook.Max-hook.Rest),0,1)
-            end
-            self.heartHook=hook
-            local ok,message=pcall(self.patch,self,"heart",client,"Heart",hook.Proxy)
-            if not ok then self:restoreHeart();error(message,0) end
-        end
-        self.status.HeartLock=string.format("本地读数固定 %.0f BPM；原生心率继续变化",self.settings.heartBpm)
-    end
     local function finishReset(request,message)
         if R.resetRequest~=request then return end
         request.Cancelled=true
@@ -9638,7 +9344,7 @@ return function(R,api)
             if not network then self.status.Reset="等待游戏 Network 模块";return end
             assert(type(network.Send)=="function","Network.Send 接口不匹配")
             self:Stop(true)
-            assert(not self.staminaHook and not self.meleeHook and not self.superSpeedHook and not self.heartHook and not self.groundDrive and next(self.ledger.Groups)==nil,"部分脚本状态未恢复，已取消重置请求")
+            assert(not self.staminaHook and not self.meleeHook and not self.groundDrive and next(self.ledger.Groups)==nil,"部分脚本状态未恢复，已取消重置请求")
             request.Character=character;request.Generation=character:GetAttribute("_RespawnGeneration");request.Stage="sending";request.Deadline=at+30
             self.status.Reset="正在请求游戏重置"
             local worker=driver.spawn(function()
@@ -9676,9 +9382,7 @@ return function(R,api)
     local prior=R.onSetting
     R.onSetting=function(self,name,value)
         if prior then prior(self,name,value) end
-        if name=="heartLock" or name=="heartBpm" then C.heartSettings(self.settings);self:updateHeart() end
     end
-    R:every("character/heart",0.2,function()R:updateHeart()end,{"heartLock"})
     R:every("character/reset",0.1,function()
         local ok,message=pcall(R.updateReset,R)
         if not ok then R:cancelReset("重置操作停止："..tostring(message));R:issue("reset",message) end
@@ -10218,87 +9922,6 @@ return function(R)
 
     -- Raid vault: Vault -> All -> Lift each slot -> Finish. Ring/cut phases are
     -- triggered separately by PickLock prompts and leave server rejections visible.
-    local function runRaidVault()
-        if not R.settings.autoRaid or state.raid.busy then return end
-        local clock=now()
-        if clock<(state.raid.nextAt or 0) then return end
-        state.raid.nextAt=clock+3
-        local properties=mod("Properties",{"Records","Marker"})
-        if not properties then return end
-        local _,_,root=rootBody();if not root then return end
-        local records=properties.Records()
-        if not records then return end
-        local site,point,best=nil,nil,math.huge
-        for _,folder in ipairs(records:GetChildren()) do
-            if folder:IsA("Folder") then
-                local ok,cframe=pcall(properties.Marker,folder.Name,"Fixtures/VaultDoor")
-                if ok and typeof(cframe)=="CFrame" then
-                    local distance=(cframe.Position-root.Position).Magnitude
-                    if distance<best then site,point,best=folder.Name,cframe.Position,distance end
-                end
-            end
-        end
-        if not site then setStatus("Raid：附近没有金库站点");return end
-        local range=math.max((R.settings.advRange or 12)+6,18)
-        if best>range then
-            if best<=120 and not nativeFlowActive() and not state.driving and not R.actionPending then
-                R:navigate(point,6,true);setStatus("接近 Raid 金库")
-            end
-            return
-        end
-        state.raid.busy=true
-        task.spawn(function()
-            local function active() return R.running and R.settings.autoRaid and not R:blocked() end
-            local lifted=false
-            if active() then
-                local vault=netSend("Raids",{A="Vault",Site=site},true)
-                if type(vault)=="table" and vault.Ok==true then
-                    if vault.Ring==true then setStatus("Raid 金库：需要撬环，尝试直接取物") end
-                    task.wait(0.2)
-                    if active() then
-                        local all=netSend("Raids",{A="All",Site=site},true)
-                        if type(all)=="table" and all.Ok==true and type(all.Boxes)=="table" then
-                            local succeeded,anyLeft=true,false
-                            for _,box in ipairs(all.Boxes) do
-                                if not active() then break end
-                                if type(box)=="table" and type(box.Box)=="string" and type(box.Slots)=="table" then
-                                    for slotIndex,item in ipairs(box.Slots) do
-                                        if not active() then break end
-                                        if type(item)=="string" and item~="" then
-                                            anyLeft=true
-                                            local lift=netSend("Raids",{A="Lift",Site=site,Box=box.Box,Slot=slotIndex},true)
-                                            if type(lift)=="table" and lift.Ok==true then
-                                                local length=tonumber(lift.Length) or 0
-                                                if length>0 then task.wait(math.min(length,6)+0.08) end
-                                                local finish=netSend("Raids",{A="Finish"},true)
-                                                if not (type(finish)=="table" and finish.Ok==true) then
-                                                    setStatus("Raid 金库：Finish "..describe(finish));succeeded=false;break
-                                                end
-                                                lifted=true
-                                            else
-                                                setStatus("Raid 金库：Lift "..describe(lift));succeeded=false;break
-                                            end
-                                            task.wait(0.32)
-                                        end
-                                    end
-                                end
-                                if not succeeded then break end
-                            end
-                            if succeeded and anyLeft then setStatus("Raid 金库：搬运完成 #"..tostring(site))
-                            elseif succeeded then setStatus("Raid 金库：没有可搬物品")
-                            elseif not lifted then setStatus("Raid 金库：取物被拒绝（可能尚未撬环/切割）") end
-                        else
-                            setStatus("Raid 金库：All "..describe(all))
-                        end
-                    end
-                else
-                    setStatus("Raid 金库：Vault "..describe(vault))
-                end
-            end
-            state.raid.busy=false;state.raid.nextAt=os.clock()+3
-        end)
-    end
-
     local function runCuffs()
         local st=R.settings
         if not st.autoCuff then return end
@@ -10523,7 +10146,6 @@ return function(R)
         runEscape()
         if st.autoSerumBox then runSerumBox() end
         if st.autoPowerBox then runPowerBox() end
-        if st.autoRaid then runRaidVault() end
     end,{"autoSerumBox","autoPowerBox","autoCuff","autoEscape","testFlags","skillNoCooldown","autoRaid"})
 
     R:every("advanced/powers",0.06,function()
@@ -10960,652 +10582,479 @@ end
 
 end)()
 
-local InstallPowerPanel = (function()
--- Read-only power / serum information panel (v1.8.0).
--- Game modules, PlayerState and attributes are read only on the runtime owner
--- thread. GUI jobs receive frozen string snapshots; no network requests, no
--- attribute writes and no hooks on game functions are ever installed here.
-return function(R)
-    local C=R.Core
-    local Workspace=R.Services.Workspace
-    local LABEL_KEYS={"PowerCurrent","PowerMastery","PowerPerks","SerumStatus","Teleport","SerumProb"}
-    local state={
-        subscription=nil,lastSubAttempt=0,offLabelSent=false,perkDetail="",
-        stats={collected=0,painted=0,writes=0,skipped=0,readFailures=0,writeFailures=0,subscribes=0,unsubscribes=0,hudPaints=0},
-        readErrors={},
+local InstallMinigames = (function()
+return function(R, api)
+    api = api or {}
+    local driver = api.task or task
+    local clock = api.clock or os.clock
+    local getUpvalues = api.getUpvalues or (type(debug) == "table" and debug.getupvalues)
+    local C, S = R.Core, R.Services
+    local Workspace = S.Workspace
+
+    local PROMPT_KINDS = {
+        PickLock = 4,
+        RaidCut = 1,
+        RaidLock = 2,
+        RaidVault = 3,
+        RaidCash = 5,
     }
-    local hud={bg=nil,lines={},count=7}
-    local marker=nil
-    local powerGui=nil
-    local function ensurePowerGui()
-        if powerGui and powerGui.Parent then return powerGui end
-        local hidden=R.hiddenContainer and R.hiddenContainer(R)
-        if not hidden then return nil end
-        local ok,screen=pcall(function()
-            local s=Instance.new("ScreenGui")
-            s.Name="Obs832Power"
-            s.ResetOnSpawn=false
-            s.IgnoreGuiInset=true
-            s.DisplayOrder=953
-            s.Archivable=false
-            s.Parent=hidden
-            return s
-        end)
-        if not ok or not screen then return nil end
-        powerGui=screen
-        return powerGui
-    end
+    local BURN_KEY = "Obs832"
 
-    local function splitLines(text)
-        local result={}
-        for line in tostring(text or ""):gmatch("[^\n]+") do result[#result+1]=line end
-        return result
-    end
+    local state = {
+        cut = {session = nil, points = nil, index = 1, indexAt = 0, passes = 0},
+        lootToken = 0,
+        raidBusy = false,
+        cooldowns = {},
+        siteCooldowns = {},
+        promptCache = {},
+        promptCacheAt = 0,
+        lastCutText = "",
+    }
+    R.minigamesPlus = state
 
-    local function shortText(text,limit)
-        if #text<=limit then return text end
-        local ok,nextIndex=pcall(utf8.offset,text,limit+1)
-        local cut=(ok and nextIndex) and (nextIndex-1) or limit
-        return text:sub(1,math.max(0,cut)).."…"
-    end
-
-    local function tr(text,...)
-        text=tostring(text)
-        local module=R:module("Localization")
-        if module then
-            local ok,value=pcall(module,text,...)
-            if ok and type(value)=="string" then return value end
-        end
-        local args={...}
-        return (text:gsub("{(%d+)}",function(index)
-            local indexNumber=tonumber(index) or 0
-            local value=args[indexNumber]
-            return value~=nil and tostring(value) or tostring(index)
-        end))
-    end
-
-    local function moduleOk(key,methods,fields)
-        local value=R:module(key)
-        if not value then return nil end
-        for _,method in ipairs(methods or {}) do
-            if type(value[method])~="function" then return nil end
-        end
-        for _,field in ipairs(fields or {}) do
-            if type(value[field])~="table" then return nil end
-        end
-        return value
-    end
-
-    local function serverNow()
-        local ok,now=pcall(function() return Workspace:GetServerTimeNow() end)
-        if ok and C.finite(now) then return now end
-        return os.clock()
-    end
-
-    local function formatDuration(seconds)
-        seconds=math.max(0,math.floor(seconds+0.5))
-        local minutes=math.floor(seconds/60)
-        local rest=seconds%60
-        return minutes>0 and string.format("%d分%02d秒",minutes,rest) or string.format("%d秒",rest)
-    end
-
-    -- Use Powers.Odds so percentages match the game's own Percents.Of rounding.
-    -- Passing weights=nil intentionally yields the base power pool (default Weight).
-    local function oddsText(weights,Powers)
-        if weights~=nil and (type(weights)~="table" or not next(weights)) then return "无正权重结果（权重表为空）" end
-        local rows={}
-        if type(Powers.Odds)=="function" then
-            local ok,result=pcall(Powers.Odds,weights)
-            if ok and type(result)=="table" and type(result[1])=="table" and type(result[1].Rows)=="table" then
-                for _,row in ipairs(result[1].Rows) do
-                    local def=Powers.Get(row.Power)
-                    if def then rows[#rows+1]={Name=tr(def.Name),Percent=tonumber(row.Percent) or 0} end
-                end
+    local Pure = {}
+    function Pure.cutWaypoints(Cut, field, pass)
+        local T = (type(Cut) == "table" and type(Cut.TUNING) == "table") and Cut.TUNING or {}
+        local cell = tonumber(T.Cell) or 0.025
+        local kerf = tonumber(T.Kerf) or 0.032
+        local step = tonumber(T.Step) or 0.04
+        local x1, y1, x2, y2 = Cut.Core(field)
+        local bx1, by1, bx2, by2 = Cut.Bounds(field)
+        local inset = math.max(0, tonumber(pass) or 0)
+        local pad = kerf * 1.5 + cell * (1.5 + math.min(inset, 6) * 0.35)
+        local rimMargin = cell * 0.5
+        local left = math.max(x1 - pad, bx1 + rimMargin)
+        local bottom = math.max(y1 - pad, by1 + rimMargin)
+        local right = math.min(x2 + pad, bx2 - rimMargin)
+        local top = math.min(y2 + pad, by2 - rimMargin)
+        local corners = {
+            {x = left, y = bottom},
+            {x = right, y = bottom},
+            {x = right, y = top},
+            {x = left, y = top},
+        }
+        local points = {}
+        for edge = 1, 4 do
+            local a = corners[edge]
+            local b = corners[edge % 4 + 1]
+            local dx, dy = b.x - a.x, b.y - a.y
+            local length = math.sqrt(dx * dx + dy * dy)
+            local steps = math.max(1, math.ceil(length / step))
+            for i = 0, steps - 1 do
+                local t = i / steps
+                points[#points + 1] = {x = a.x + dx * t, y = a.y + dy * t}
             end
         end
-        if #rows==0 and type(Powers.Chance)=="function" then
-            for _,id in ipairs(Powers.ORDER or {}) do
-                local ok,chance=pcall(Powers.Chance,id,weights)
-                if ok and type(chance)=="number" and chance>0 then
-                    local def=Powers.Get(id)
-                    rows[#rows+1]={Name=tr(def and def.Name or id),Percent=chance*100}
-                end
-            end
-        end
-        table.sort(rows,function(a,b)
-            if a.Percent==b.Percent then return a.Name<b.Name end
-            return a.Percent>b.Percent
-        end)
-        local parts={}
-        for _,row in ipairs(rows) do
-            local textPct=(string.format("%.2f",row.Percent):gsub("%.00$",""))
-            parts[#parts+1]=string.format("%s %s%%",row.Name,textPct)
-        end
-        return #parts>0 and table.concat(parts," · ") or "无正权重结果"
+        return points
     end
 
-    local function powerSummary(Powers,SerumV,character,now)
-        local powerId=Powers.Of(character)
-        if not powerId then return "当前能力：无（Power 属性未设置或不是已知能力）" end
-        local def=Powers.Get(powerId) or {}
-        local rank=Powers.Rank(character)
-        local rankAttr=character:GetAttribute("PowerRank")
-        local boosted=Powers.Boosted(character)==true
-        local bars=Powers.BarHits(powerId,rank)
-        local wear=Powers.Wear(character)
-        local flags={}
-        if boosted then flags[#flags+1]="PowerBoost 强化生效" end
-        if character:GetAttribute("PowersOff")==true then flags[#flags+1]="能力已关闭（PowersOff）" end
-        local ends=type(SerumV)=="table" and type(SerumV.Ends)=="function" and SerumV.Ends(character) or nil
-        if C.finite(ends) then
-            local left=ends-now
-            flags[#flags+1]=left>0 and ("临时能力剩余 "..formatDuration(left)) or "临时能力到期结算中"
-        end
-        local emp=character:GetAttribute("EmpUntil")
-        if C.finite(emp) then
-            local left=emp-now
-            flags[#flags+1]=left>0 and ("EMP 干扰剩余 "..formatDuration(left)) or "EMP 即将结束"
-        end
-        if character:GetAttribute("Cloak")~=nil then flags[#flags+1]="隐身中（Cloak）" end
-        local crash=character:GetAttribute("PowerCrash")
-        if C.finite(crash) and crash>now then flags[#flags+1]="反噬/虚弱剩余 "..formatDuration(crash-now) end
-        local obtain=character:GetAttribute("PowerObtain")
-        if C.finite(obtain) and now-obtain>=0 and now-obtain<30 then
-            flags[#flags+1]=string.format("能力获取觉醒中（开始于 %.1f 秒前）",now-obtain)
-        end
-        return table.concat({
-            string.format("当前能力：%s（%s） · %s",tr(def.Name or powerId),tostring(powerId),tostring(def.Rarity or "未知稀有度")),
-            string.format("等级：Rank %s（PowerRank 属性 %s；原生 Full=%s / Boost=%s） · %s",
-                tostring(rank),tostring(rankAttr),
-                tostring(Powers.RANKS and Powers.RANKS.Full or 4),tostring(Powers.RANKS and Powers.RANKS.Boost or 5),
-                boosted and "已强化" or "未强化"),
-            string.format("完整度：Wear %d / BarHits %d（当前等级耐受损耗，非生命值）",wear,bars),
-            "状态："..(#flags>0 and table.concat(flags," · ") or "正常（无临时 / EMP / 隐身 / 关闭标记）"),
-        },"\n")
-    end
-
-    local function masteryText(Powers,Mastery,Perks)
-        local stateMod=R:module("State")
-        local book=nil
-        if stateMod and type(stateMod.GetPath)=="function" then
-            local ok,value=pcall(stateMod.GetPath,R.Player,"Progression",{"PowerMastery"})
-            if ok and type(value)=="table" then book=value end
-        end
-        local current=R.Player.Character and Powers.Of(R.Player.Character)
-        local rows,totalRanks,totalSteps={},0,0
-        for _,id in ipairs(Powers.ORDER) do
-            local def=Powers.Get(id)
-            if def and (def.Weight>0 or id==current) then
-                local xp=tonumber(book and book[id]) or 0
-                local rank,fraction,remaining=Mastery.Progress(xp)
-                rank=tonumber(rank) or 0
-                remaining=tonumber(remaining) or 0
-                local steps=#Mastery.Steps
-                totalRanks+=rank;totalSteps+=steps
-                rows[#rows+1]=string.format("%s：熟练 %d/%d 阶 · %d XP（本阶剩余 %d XP）%s",
-                    tr(def.Name),rank,steps,xp,remaining,id==current and " [当前]" or "")
-                if id==current then
-                    local nextNeed=Mastery.Steps[rank+1] or Mastery.Max
-                    local perks={}
-                    if Perks and type(Perks.Step)=="function" then
-                        for tier=1,steps do
-                            local okPerk,perkText=pcall(Perks.Step,id,tier,true)
-                            perks[#perks+1]=string.format("%d阶%s：%s",tier,tier<=rank and "✓" or "·",okPerk and tostring(perkText) or "读取失败")
-                        end
-                    end
-                    state.perkDetail=string.format("当前能力：%s · 熟练阶数 %d / %d\n本阶经验 %d / %s（距下一阶 %d XP，进度 %d%%）\n%s",
-                        tr(def.Name),rank,steps,xp,tostring(nextNeed),remaining,math.floor((tonumber(fraction) or 0)*100+0.5),
-                        #perks>0 and table.concat(perks,"\n") or "PowerPerks 模块未就绪")
-                end
-            end
-        end
-        if not current then state.perkDetail="当前没有激活能力；各能力历史熟练度在失去能力后仍保留（原生规则）。" end
-        local source=book and "PlayerState Progression.PowerMastery" or "未读取到同步表（暂按 0 显示）"
-        return string.format("熟练度总阶数：%d / %d（来源：%s）\n%s",totalRanks,totalSteps,source,table.concat(rows,"\n"))
-    end
-
-    local selectDose
-    local function serumStatusText(SerumV,Powers,character,now)
-        local ends=type(SerumV.Ends)=="function" and SerumV.Ends(character) or nil
-        local pending=type(SerumV.Pending)=="function" and SerumV.Pending(character) or nil
-        local overdosing=type(SerumV.Overdosing)=="function" and SerumV.Overdosing(character) or nil
-        local lasting
-        local okPower,powerValue=pcall(Powers.Of,character)
-        if C.finite(ends) then
-            local left=ends-now
-            lasting=left>0 and ("临时能力剩余 "..formatDuration(left).."（PowerEnds）") or "临时能力到期结算中"
-        elseif okPower and powerValue then
-            lasting="永久能力（无 PowerEnds 临时到期时间）"
-        else
-            lasting="当前无能力（或能力归属状态读取失败）"
-        end
-        local pendingText="无"
-        if C.finite(pending) then
-            local left=pending-now
-            pendingText=left>0 and string.format("SerumAt 预计 %.1f 秒后生效（觉醒前摇中）",left) or "已到 SerumAt 生效时刻（动画结算中）"
-        end
-        local overdoseText="无"
-        if C.finite(overdosing) then
-            local left=overdosing-now
-            overdoseText=left>0 and ("SerumOverdose 过量剩余 "..formatDuration(left)) or "SerumOverdose 过量结束结算中"
-        end
-        local past=type(SerumV.Past)=="function" and SerumV.Past(character) or nil
-        local pastDef=past and Powers.Get(past) or nil
-        return table.concat({
-            "持续时间："..lasting,
-            "待生效针剂："..pendingText,
-            "过量状态："..overdoseText,
-            "可复醒旧能力（PastPower）："..(past and tostring(pastDef and pastDef.Name or past) or "无"),
-        },"\n"),selectDose(character,SerumV)
-    end
-
-    selectDose=function(character,SerumV)
-        local wanted=R.settings.serumDose
-        if type(wanted)=="string" and wanted~="自动（手持优先）" and type(SerumV.Dose)=="function" and SerumV.Dose(wanted) then
-            return wanted
-        end
-        local inventory=R:module("Inventory")
-        if inventory and type(inventory.GetEquippedItem)=="function" then
-            local ok,item=pcall(inventory.GetEquippedItem)
-            if ok and type(SerumV.Dose)=="function" and SerumV.Dose(item) then return item end
-        end
-        for _,item in ipairs(SerumV.ITEMS or {"SerumV","SerumV1","TempV"}) do
-            if type(item)=="string" then
-                local n=R.Player:GetAttribute("Doses_"..item)
-                if type(n)=="number" and n>=1 then return item end
+    function Pure.findCutSession(fn, getUpvalues)
+        if type(fn) ~= "function" or type(getUpvalues) ~= "function" then return nil end
+        local ok, values = pcall(getUpvalues, fn)
+        if not ok or type(values) ~= "table" then return nil end
+        for _, value in pairs(values) do
+            if type(value) == "table" and type(value.Field) == "table" and type(value.Spec) == "table"
+                and type(value.Held) == "table" and type(value.Row) == "table" then
+                return value
             end
         end
         return nil
     end
 
-    local function doseText(SerumV,character,item)
-        local dose=type(SerumV.Dose)=="function" and SerumV.Dose(item) or nil
-        if not dose then return "针剂详情：未选中有效血清（手持非血清物品，可指定下方下拉框查看）" end
-        local count=R.Player:GetAttribute(SerumV.CountAttribute(item))
-        local purity=R.Player:GetAttribute(SerumV.PurityAttribute(item))
-        local purities=R.Player:GetAttribute(SerumV.PuritiesAttribute(item))
-        local features={}
-        if dose.Temp then features[#features+1]=string.format("临时时长 %ss（特殊条件翻倍 %ss）",tostring(dose.Temp),tostring(dose.Double or 0)) end
-        if dose.Boost then features[#features+1]=string.format("强化参数 Boost=%s",tostring(dose.Boost)) end
-        if dose.First then features[#features+1]=string.format("新能力落点阶数 First=%s",tostring(dose.First)) end
-        if dose.Bound then features[#features+1]="绑定" end
-        if dose.Reawaken then features[#features+1]="复醒类" end
-        if dose.Trial then features[#features+1]="体验装" end
-        local lines={
-            string.format("当前针剂：%s（%s）",tostring(dose.Name or item),tostring(item)),
-            string.format("堆叠属性 Doses_%s=%s（单瓶/无堆叠时常为 nil，不等于背包总瓶数）",item,tostring(count)),
-            string.format("纯度属性：Purity=%s · Purities=%s",tostring(purity),tostring(purities)),
-            "特性："..(#features>0 and table.concat(features," · ") or "常规"),
-        }
-        local okRefusal,refusal=pcall(SerumV.Refusal,character,item)
-        if not okRefusal then
-            lines[#lines+1]="原生拒绝检查（Refusal）执行报错："..tostring(refusal)
-        elseif refusal~=nil then
-            lines[#lines+1]="原生拒绝原因（Refusal）："..tr(tostring(refusal))
-        else
-            local chance=type(SerumV.BoostChance)=="function" and SerumV.BoostChance(character,item) or nil
-            if type(chance)=="number" and chance>0 then
-                lines[#lines+1]=string.format("原生判定：可强化当前能力，成功率 %s%%（其余概率为过量风险）",string.format("%.0f",chance*100))
-            elseif type(SerumV.CanRaise)=="function" and SerumV.CanRaise(character,item) then
-                lines[#lines+1]="原生判定：可提升当前能力 1 级（CanRaise）"
-            else
-                lines[#lines+1]="原生判定：Refusal 未拒绝（可注射；特殊条件以服务器结果为准）"
-            end
+    local function releaseBurn(cutClient, cutState)
+        cutState.burning = false
+        if type(cutClient) == "table" and type(cutClient.Burn) == "function" then
+            pcall(cutClient.Burn, BURN_KEY, false)
         end
-        return table.concat(lines,"\n")
     end
 
-    local function serumProbability(SerumV,Powers,doseItem)
-        local pityRaw=tonumber(R.Player:GetAttribute(SerumV.USED))
-        local pity=0
-        if pityRaw and C.finite(pityRaw) then pity=math.max(0,math.floor(pityRaw)) end
-        local pityAt=type(SerumV.PITY)=="table" and tonumber(SerumV.PITY.At) or nil
-        local boostAt=type(SerumV.BOOST_PITY)=="table" and tonumber(SerumV.BOOST_PITY.At) or nil
-        local lines={
-            string.format("保底计数（SerumPity）：%s%s",tostring(pity),pityAt and string.format(" / 阈值 %d（RollsOnly=%s）",pityAt,tostring(SerumV.PITY.RollsOnly)) or ""),
-            "保底池概率："..oddsText(type(SerumV.PITY)=="table" and SerumV.PITY.Odds or nil,Powers),
-            "强化过载保护（SerumBoostPity 阈值）："..tostring(boostAt),
-        }
-        local item=doseItem or "SerumV"
-        local dose=type(SerumV.Dose)=="function" and SerumV.Dose(item) or nil
-        lines[#lines+1]=string.format("── %s（%s）──",tostring(dose and dose.Name or item),item)
-        if type(SerumV.RollWeights)=="function" then
-            local okBase,weights=pcall(SerumV.RollWeights,item,false,pity+1)
-            if okBase then
-                local isPityPool=false
-                local pityOdds=type(SerumV.PITY)=="table" and SerumV.PITY.Odds or nil
-                if type(weights)=="table" then
-                    if weights==pityOdds then isPityPool=true
-                    elseif type(pityOdds)=="table" then
-                        isPityPool=true
-                        for k,v in pairs(pityOdds) do if weights[k]~=v then isPityPool=false;break end end
-                        for k,v in pairs(weights) do if pityOdds[k]~=v then isPityPool=false;break end end
-                    end
+    function Pure.stepCutSession(session, Cut, cutClient, cutState, now)
+        if type(session) ~= "table" or type(session.Field) ~= "table" or type(session.Row) ~= "table" then
+            releaseBurn(cutClient, cutState)
+            return false, "未找到烧焊会话"
+        end
+        if session.Closing or session.Done then
+            releaseBurn(cutClient, cutState)
+            return false, "烧焊会话收尾中"
+        end
+        local field = session.Field
+        if field.Loosed or (type(Cut.Through) == "function" and Cut.Through(field)) then
+            releaseBurn(cutClient, cutState)
+            return false, "闭合切口完成，等待面板脱落"
+        end
+        local T = type(Cut.TUNING) == "table" and Cut.TUNING or {}
+        local most = (tonumber(T.Most) or 30) - (tonumber(T.MaxStep) or 0.3)
+        if (tonumber(field.Length) or 0) >= most then
+            releaseBurn(cutClient, cutState)
+            return false, "切割长度已达上限，等待服务器确认"
+        end
+        if cutState.session ~= session or not cutState.points or #cutState.points == 0 then
+            cutState.session = session
+            cutState.points = Pure.cutWaypoints(Cut, field, 0)
+            local fx, fy = tonumber(session.FX) or tonumber(session.X) or 0, tonumber(session.FY) or tonumber(session.Y) or 0
+            local best, bestD = 1, math.huge
+            for i, point in ipairs(cutState.points) do
+                local dx, dy = point.x - fx, point.y - fy
+                local d = dx * dx + dy * dy
+                if d < bestD then bestD, best = d, i end
+            end
+            cutState.index = best % #cutState.points + 1
+            cutState.indexAt = now
+            cutState.passes = 0
+        end
+        local target = cutState.points[cutState.index]
+        local fx, fy = tonumber(session.FX) or tonumber(session.X) or 0, tonumber(session.FY) or tonumber(session.Y) or 0
+        local dx, dy = target.x - fx, target.y - fy
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist <= 0.08 or now - cutState.indexAt >= 1.2 then
+            cutState.index = cutState.index + 1
+            if cutState.index > #cutState.points then
+                cutState.index = 1
+                cutState.passes = (cutState.passes or 0) + 1
+                if cutState.passes > 12 then
+                    releaseBurn(cutClient, cutState)
+                    return false, "多圈切割后仍未闭合，等待手动检查"
                 end
-                local label=isPityPool and "下一抽触发保底池：" or "下一抽常规池（基础权重）："
-                lines[#lines+1]=label..oddsText(weights,Powers)
-            else
-                lines[#lines+1]="常规池权重计算失败（RollWeights 报错）："..tostring(weights)
+                cutState.points = Pure.cutWaypoints(Cut, field, cutState.passes)
             end
-            if type(SerumV.RandomV1)=="function" and SerumV.RandomV1(item) and type(SerumV.PoolAttribute)=="function" then
-                local attr=SerumV.PoolAttribute(item)
-                local poolValue=R.Player:GetAttribute(attr)
-                if type(poolValue)=="boolean" then
-                    local okPool,wPool=pcall(SerumV.RollWeights,item,poolValue,pity+1)
-                    if okPool and type(wPool)=="table" then
-                        lines[#lines+1]=string.format("奖池标记 %s=%s：%s",attr,tostring(poolValue),oddsText(wPool,Powers))
-                    end
-                end
+            cutState.indexAt = now
+            target = cutState.points[cutState.index]
+        end
+        local x, y = Cut.Clamp(field, target.x, target.y)
+        session.Screen = nil
+        session.X = x
+        session.Y = y
+        local ok = pcall(cutClient.Burn, BURN_KEY, true)
+        cutState.burning = ok
+        return ok, string.format("自动烧焊中 · 第%d圈 · 已切%.1f", (cutState.passes or 0) + 1, tonumber(field.Length) or 0)
+    end
+    R.cutAutomationPure = Pure
+
+    local function mod(key, methods)
+        local ok, value = pcall(R.module, R, key)
+        if not ok or type(value) ~= "table" then return nil end
+        if methods then
+            for _, name in ipairs(methods) do
+                if type(value[name]) ~= "function" then return nil end
             end
-        elseif dose and type(dose.Odds)=="table" then
-            lines[#lines+1]="固定权重池："..oddsText(dose.Odds,Powers)
-        else
-            lines[#lines+1]="SerumV.RollWeights 未就绪，暂无法计算动态池。"
         end
-        if dose and type(dose.Odds)=="table" then
-            lines[#lines+1]="针剂固有权重池："..oddsText(dose.Odds,Powers)
-        end
-        lines[#lines+1]="注：以上为客户端配置权重与本地保底计数预测，实际抽取由服务器决定。"
-        return table.concat(lines,"\n")
+        return value
     end
 
-    local function removeMarker()
-        if marker then
-            pcall(function() marker.Visible=false end)
-            pcall(function() marker:Destroy() end)
-            marker=nil
+    local function netSend(channel, payload, blocking)
+        local network = mod("Network", {"Send"})
+        if not network then return nil end
+        local ok, result
+        if blocking then ok, result = pcall(network.Send, network, channel, payload, true)
+        else ok, result = pcall(network.Send, network, channel, payload) end
+        if not ok then return nil end
+        return result
+    end
+
+    local function isMineOrFree(value)
+        return value == nil or value == 0 or value == R.Player.UserId
+    end
+
+    function R:stopMinigames()
+        state.lootToken = (state.lootToken or 0) + 1
+        state.raidBusy = false
+        local cutClient = mod("RaidCut")
+        releaseBurn(cutClient, state.cut)
+        state.cut.session = nil
+        state.cut.points = nil
+        state.cut.index = 1
+        state.cut.passes = 0
+        if R.promptHolding and R.promptHolding.Kind == "raid" and type(R.endPrompt) == "function" then
+            pcall(R.endPrompt, R)
         end
     end
 
-    local function paintMarker(point)
-        if not point then removeMarker();return end
-        local camera=Workspace.CurrentCamera
-        if not camera then removeMarker();return end
-        local screen=camera:WorldToViewportPoint(point)
-        if not C.vector(screen) or screen.Z<=0.05 then removeMarker();return end
-        if not marker then
-            local gui=ensurePowerGui()
-            if not gui then return end
-            local ok,frame=pcall(function()
-                local f=Instance.new("Frame")
-                f.Name="TeleportMarker";f.AnchorPoint=Vector2.new(0,0)
-                f.BackgroundTransparency=1;f.BorderSizePixel=0;f.Size=UDim2.fromOffset(18,18)
-                local stroke=Instance.new("UIStroke")
-                stroke.Color=Color3.fromRGB(120,210,255);stroke.Thickness=2;stroke.Transparency=0.05
-                stroke.Parent=f
-                f.Visible=false;f.Parent=gui
-                return f
-            end)
-            if not ok or not frame then return end
-            marker=frame
+    function R:updateCutAutomation()
+        local enabled = R.running and (R.settings.autoCut or R.settings.autoRaid)
+        local cutClient = mod("RaidCut")
+        if not enabled or (type(R.blocked) == "function" and R:blocked()) then
+            if state.cut.burning then releaseBurn(cutClient, state.cut) end
+            state.cut.session = nil
+            state.cut.points = nil
+            return
         end
-        marker.Position=UDim2.fromOffset(math.floor(screen.X-9),math.floor(screen.Y-9))
-        marker.Visible=true
-    end
-
-    local function teleportText(Rules,Powers,character,now)
-        if not Rules then return "瞬移模块读取中（Gameplay/Movement/Teleport）…" end
-        if type(Rules.Range)~="function" or type(Rules.Cooldown)~="function" then
-            return "瞬移模块接口不匹配（缺少 Range / Cooldown）"
+        if type(cutClient) ~= "table" or cutClient.IsOpen ~= true then
+            if state.cut.burning then releaseBurn(cutClient, state.cut) end
+            state.cut.session = nil
+            state.cut.points = nil
+            return
         end
-        local okRange,range=pcall(Rules.Range,character)
-        local okCd,cooldown=pcall(Rules.Cooldown,character)
-        local okWind,windup=pcall(function() return type(Rules.Windup)=="function" and Rules.Windup(character) or 0 end)
-        if not okWind then windup=0 end
-        if not okRange or not okCd then return "瞬移参数计算失败（角色状态异常）" end
-        local readyRaw=character:GetAttribute("TeleportReady")
-        local panicRaw=character:GetAttribute("TeleportPanicReady")
-        local readyLeft=(C.finite(readyRaw) and math.max(0,readyRaw-now)) or 0
-        local panicLeft=(C.finite(panicRaw) and math.max(0,panicRaw-now)) or 0
-        local okBlocked,reason=pcall(function() return type(Rules.Blocked)=="function" and Rules.Blocked(character) or nil end)
-        local blockedLine
-        if not okBlocked then blockedLine="原生阻塞检查（Blocked）执行失败"
-        elseif reason~=nil then blockedLine="原生阻塞原因（Blocked）："..tostring(reason)
-        else blockedLine="原生阻塞检查未拦截（最终是否允许由服务器判定）" end
-        local landingLine="落点预览：未开启（下方开关可开启镜头方向射线落点估算）"
-        if R.settings.teleportPreview and character.Parent then
-            local camera=Workspace.CurrentCamera
-            if camera and C.vector(camera.CFrame.Position) then
-                local origin=camera.CFrame.Position
-                local direction=camera.CFrame.LookVector
-                local params=RaycastParams.new()
-                params.FilterType=Enum.RaycastFilterType.Exclude
-                params.FilterDescendantsInstances={character}
-                local okCast,hit=pcall(function() return Workspace:Raycast(origin,direction*range,params) end)
-                local point=(okCast and hit and C.vector(hit.Position)) and hit.Position or (origin+direction*range)
-                paintMarker(point)
-                local root=character:FindFirstChild("HumanoidRootPart")
-                local distance=root and C.vector(root.Position) and (point-root.Position).Magnitude or nil
-                local hitName=(okCast and hit and hit.Instance and tostring(hit.Instance.Name)) or (okCast and hit==nil and "未命中，取最大射程点" or "地形")
-                landingLine=string.format("镜头方向估算落点：%.0f, %.0f, %.0f（距自身约 %.0f 格；命中：%s；非原生落地修正点）",point.X,point.Y,point.Z,distance or 0,hitName)
-            else
-                removeMarker()
-                landingLine="镜头未就绪，暂不计算落点"
+        local Cut = mod("CutRules", {"Core", "Bounds", "Clamp", "Through"})
+        if not Cut or type(cutClient.Burn) ~= "function" then return end
+        local session = Pure.findCutSession(cutClient.Nudge or cutClient.Burn, getUpvalues)
+        if not session then
+            if state.cut.burning then releaseBurn(cutClient, state.cut) end
+            state.cut.session = nil
+            state.cut.points = nil
+            return
+        end
+        -- Native Step watchdog closes Cut when Blowtorch is no longer equipped.
+        local inventory = mod("Inventory")
+        local tools = mod("RaidTools")
+        if inventory and type(inventory.GetEquippedItem) == "function" then
+            local torchName = (tools and type(tools.BLOWTORCH) == "string" and tools.BLOWTORCH) or "Blowtorch"
+            local ok, equipped = pcall(inventory.GetEquippedItem)
+            if ok and equipped ~= torchName and tools and type(tools.Take) == "function" then
+                pcall(tools.Take, torchName)
             end
-        else
-            removeMarker()
         end
-        local cooldownLine=readyLeft>0 and string.format("冷却中：TeleportReady 还剩 %.1f 秒",readyLeft) or "普通瞬移冷却已就绪"
-        return string.format("射程 %.0f 格 · 冷却 %.2f 秒 · 前摇 %.2f 秒\n%s\n%s\n慌逃瞬移（Panic）剩余冷却：%s\n%s",
-            tonumber(range) or 0,tonumber(cooldown) or 0,tonumber(windup) or 0,
-            cooldownLine,blockedLine,panicLeft>0 and string.format("%.1f 秒",panicLeft) or "已就绪",landingLine)
+        local _, text = Pure.stepCutSession(session, Cut, cutClient, state.cut, clock())
+        if text ~= state.lastCutText then
+            state.lastCutText = text
+            R.status.Cut = text
+            R.automationStatus = text
+        end
     end
 
-    local function readField(key,callback,fallback)
-        local ok,value=pcall(callback)
-        if ok and type(value)=="string" then state.readErrors[key]=nil;return value end
-        local message=tostring(ok and "能力面板读取返回值不是文本" or value)
-        state.stats.readFailures+=1;state.readErrors[key]=message
-        R:issue("powerPanel/"..key,message)
-        return fallback.."（读取失败）"
+    local function promptSiteId(prompt)
+        local current = prompt and prompt.Parent
+        for _ = 1, 5 do
+            if not current then break end
+            local parent = current.Parent
+            if parent and parent.Name == "RaidPrompts" then return current.Name, current end
+            current = parent
+        end
+        if type(prompt) == "userdata" and type(prompt.GetAttribute) == "function" then
+            local ok, value = pcall(prompt.GetAttribute, prompt, "Site")
+            if ok and type(value) == "string" and value ~= "" then return value, nil end
+        end
+        return nil, nil
     end
 
-    local panel={}
-    local paint=nil
-    local applied={}
-
-    local function offFrame()
-        local frame={}
-        for _,key in ipairs(LABEL_KEYS) do frame[key]="未开启（开启「启用能力血清面板」后显示）" end
-        return frame
+    local function pointOfPrompt(prompt)
+        if type(R.position) == "function" then
+            local ok, point = pcall(R.position, R, prompt)
+            if ok and point then return point end
+        end
+        local parent = prompt.Parent
+        if parent and parent.Position then return parent.Position end
+        return nil
     end
 
-    local function syncHudVisibility()
-        if R.settings.powerHud then return end
-        if hud.bg then
-            for _,line in ipairs(hud.lines) do pcall(function() line.Visible=false end) end
-            pcall(function() hud.bg.Visible=false end)
+    local function refreshPrompts()
+        local out, seen = {}, {}
+        local function add(prompt)
+            if type(prompt) ~= "table" and typeof(prompt) ~= "Instance" and typeof(prompt) ~= "userdata" then return end
+            if seen[prompt] or prompt.Parent == nil or prompt.Enabled ~= true then return end
+            local kind = prompt.Name
+            if not PROMPT_KINDS[kind] then return end
+            seen[prompt] = true
+            out[#out + 1] = prompt
         end
-        state.hudSignature=nil
-    end
-
-    local function paintHud(frame)
-        if not R.settings.powerHud then syncHudVisibility();return end
-        local lines={}
-        for _,line in ipairs(splitLines(frame.PowerCurrent)) do lines[#lines+1]=line end
-        for _,line in ipairs(splitLines(frame.Teleport)) do
-            if not line:find("落点预览",1,true) and not line:find("镜头方向估算落点",1,true) then lines[#lines+1]=line end
-        end
-        for _,line in ipairs(splitLines(frame.SerumStatus)) do
-            if #lines>=hud.count then break end
-            if not line:find("PastPower",1,true) then lines[#lines+1]=line end
-        end
-        local compact={}
-        for i=1,math.min(#lines,hud.count) do compact[i]=shortText(lines[i],68) end
-        while #compact<4 do compact[#compact+1]="" end
-        local signature=table.concat(compact,"\n")
-        if state.hudSignature==signature and hud.bg then return end
-        if not hud.bg then
-            local gui=ensurePowerGui()
-            if not gui then return end
-            local ok,bg,hudLabels=pcall(function()
-                local bg=Instance.new("Frame")
-                bg.Name="HudBg";bg.BackgroundColor3=Color3.fromRGB(10,12,18);bg.BackgroundTransparency=0.28
-                bg.BorderSizePixel=0;bg.Visible=false;bg.Parent=gui
-                local created={}
-                for i=1,hud.count do
-                    local line=Instance.new("TextLabel")
-                    line.Name="HudLine"..i;line.BackgroundTransparency=1;line.BorderSizePixel=0
-                    line.TextSize=14;line.Font=Enum.Font.GothamBold;line.TextColor3=Color3.fromRGB(232,236,244)
-                    line.TextStrokeTransparency=0;line.TextStrokeColor3=Color3.fromRGB(0,0,0)
-                    line.TextXAlignment=Enum.TextXAlignment.Left;line.AnchorPoint=Vector2.new(0,0)
-                    line.Size=UDim2.fromOffset(380,18);line.Visible=false;line.Parent=gui
-                    created[i]=line
-                end
-                return bg,created
-            end)
-            if not ok or not bg or not hudLabels then return end
-            hud.bg=bg
-            for i=1,hud.count do hud.lines[i]=hudLabels[i] end
-        end
-        local camera=Workspace.CurrentCamera
-        local x=16
-        local y=camera and math.max(70,camera.ViewportSize.Y*0.1) or 90
-        hud.bg.Position=UDim2.fromOffset(x-6,y-4)
-        hud.bg.Size=UDim2.fromOffset(380,hud.count*20+10)
-        hud.bg.Visible=true
-        for i=1,hud.count do
-            local line=hud.lines[i]
-            local text=compact[i] or ""
-            line.Text=text
-            line.Position=UDim2.fromOffset(x,y+(i-1)*20)
-            line.TextColor3=i==1 and Color3.fromRGB(255,215,110) or Color3.fromRGB(232,236,244)
-            line.Visible=text~=""
-        end
-        state.hudSignature=signature
-        state.stats.hudPaints+=1
-    end
-
-    function panel.collect()
-        assert(R.queue.isOwner(),"能力/血清面板数据必须在入口线程读取，不能在界面绘制协程中调用游戏模块")
-        state.stats.collected+=1
-        local st=R.settings
-        if not st.powerPanel and not st.powerHud then
-            return table.freeze(offFrame())
-        end
-        local character=R.Player.Character
-        local Powers=moduleOk("Powers",{"Of","Get","Rank","Boosted","BarHits","Wear","Teleports"},{"RANKS"})
-        local SerumV=moduleOk("SerumRules",{"Ends","Pending","Overdosing","Refusal","CanRaise","BoostChance"})
-        local now=serverNow()
-        local frame={}
-        frame.PowerCurrent=readField("PowerCurrent",function()
-            if not Powers then error("Powers 模块未就绪") end
-            if not character then return "等待角色生成…" end
-            return powerSummary(Powers,SerumV,character,now)
-        end,"自身能力不可用")
-        frame.PowerMastery=readField("PowerMastery",function()
-            local Mastery=moduleOk("MasteryRules",{"Progress"})
-            local Perks=moduleOk("PowerPerksRules",{"Step"})
-            if not Powers or not Mastery then error("熟练度模块未就绪") end
-            return masteryText(Powers,Mastery,Perks)
-        end,"熟练度不可用")
-        frame.PowerPerks=state.perkDetail~="" and state.perkDetail or "当前没有激活能力明细"
-        frame.SerumStatus=readField("SerumStatus",function()
-            if not SerumV or not Powers then error("SerumV 模块未就绪") end
-            if not character then return "等待角色生成…" end
-            local status,doseItem=serumStatusText(SerumV,Powers,character,now)
-            return status.."\n\n"..doseText(SerumV,character,doseItem)
-        end,"血清状态不可用")
-        frame.Teleport=readField("Teleport",function()
-            if not Powers then error("Powers 模块未就绪") end
-            if not character then return "等待角色生成…" end
-            if Powers.Of(character)~="Teleport" then return "瞬移预览：当前能力不是 Jumper（Teleport）" end
-            return teleportText(moduleOk("TeleportRules"),Powers,character,now)
-        end,"瞬移信息不可用")
-        frame.SerumProb=readField("SerumProb",function()
-            if not SerumV or not Powers then error("SerumV 模块未就绪") end
-            local doseItem=character and selectDose(character,SerumV) or (st.serumDose~="自动（手持优先）" and st.serumDose or "SerumV")
-            return serumProbability(SerumV,Powers,doseItem)
-        end,"概率信息不可用")
-        local frozen={}
-        for _,key in ipairs(LABEL_KEYS) do frozen[key]=frame[key] end
-        return table.freeze(frozen)
-    end
-
-    local function paintLabels(frame)
-        state.stats.painted+=1
-        if R.labelsReady and R.powerLabels then
-            for _,key in ipairs(LABEL_KEYS) do
-                local text=frame[key]
-                assert(type(text)=="string","能力面板快照包含非文本字段："..key)
-                local label=R.powerLabels[key]
-                if label then
-                    if applied[key]==text then state.stats.skipped+=1
+        for prompt in pairs(R.prompts or {}) do add(prompt) end
+        local now = clock()
+        if now - state.promptCacheAt >= 1.5 then
+            state.promptCacheAt = now
+            local ok, list = pcall(function() return Workspace:GetDescendants() end)
+            if ok and type(list) == "table" then
+                for _, item in ipairs(list) do
+                    local isPrompt = false
+                    if type(item.IsA) == "function" then
+                        local okIsA, result = pcall(item.IsA, item, "ProximityPrompt")
+                        isPrompt = okIsA and result == true
                     else
-                        local ok,message=pcall(label.SetText,label,text)
-                        if not ok then state.stats.writeFailures+=1;error(message,0) end
-                        applied[key]=text;state.stats.writes+=1
+                        isPrompt = item.Name ~= nil and PROMPT_KINDS[item.Name] ~= nil
+                    end
+                    if isPrompt and item.Enabled == true and item.Parent ~= nil and PROMPT_KINDS[item.Name] then
+                        state.promptCache[item] = true
+                    else
+                        state.promptCache[item] = nil
                     end
                 end
             end
         end
+        for prompt in pairs(state.promptCache) do
+            local ok, valid = pcall(function()
+                return prompt.Parent ~= nil and prompt.Enabled == true and PROMPT_KINDS[prompt.Name] ~= nil
+            end)
+            if ok and valid then add(prompt) else state.promptCache[prompt] = nil end
+        end
+        return out
     end
 
-    function R:bindPowerPanelLabels(labels)
-        assert(type(labels)=="table","能力面板标签表无效")
-        R.powerLabels=labels
-        R.labelsReady=true
-        paint=R.queue.owned(paintLabels,"latest","832 power panel")
-        if R.powerPanelLastFrame then paint(R.powerPanelLastFrame) end
-        return true
+    function R:runRaidLoot(siteId, boxes)
+        local lootToken = state.lootToken
+        state.raidBusy = true
+        local ok, err = pcall(function()
+            local all = boxes
+            if not all then all = netSend("Raids", {A = "All", Site = siteId}, true) end
+            if type(all) ~= "table" or all.Ok ~= true or type(all.Boxes) ~= "table" then
+                state.siteCooldowns[siteId] = clock() + 5
+                R.automationStatus = "Raid 取物被拒：" .. tostring(type(all) == "table" and all.Reason or "无答复")
+                return
+            end
+            local moved = 0
+            for _, box in ipairs(all.Boxes) do
+                local slots = type(box) == "table" and box.Slots or nil
+                local boxId = type(box) == "table" and box.Box or nil
+                if boxId == nil then boxId = 1 end
+                if type(slots) == "table" then
+                    for slotIndex, item in ipairs(slots) do
+                        if type(item) ~= "string" or item == "" then continue end
+                        local active = R.running and R.settings.autoRaid and not R:blocked()
+                            and state.lootToken == lootToken
+                        if not active or moved >= 12 then return end
+                        local lifted = netSend("Raids", {A = "Lift", Site = siteId, Box = boxId, Slot = slotIndex}, true)
+                        if type(lifted) == "table" and lifted.Ok == true then
+                            local length = tonumber(lifted.Length) or 0
+                            local since = tonumber(lifted.Since)
+                            local waitFor = length
+                            if since and type(Workspace.GetServerTimeNow) == "function" then
+                                local okNow, serverNow = pcall(Workspace.GetServerTimeNow, Workspace)
+                                if okNow and type(serverNow) == "number" then waitFor = since + length - serverNow end
+                            end
+                            waitFor = math.clamp(waitFor, 0, 10)
+                            driver.wait(waitFor + 0.05)
+                            local finished = netSend("Raids", {A = "Finish"}, true)
+                            if type(finished) == "table" and finished.Ok == true then
+                                moved = moved + 1
+                                driver.wait(0.25)
+                            else
+                                state.siteCooldowns[siteId] = clock() + 4
+                                R.automationStatus = "Raid Finish 被拒，稍后重试"
+                                return
+                            end
+                        else
+                            local reason = type(lifted) == "table" and tostring(lifted.Reason or "") or ""
+                            if reason:find("Bag") or reason:find("full") or reason:find("背包") then
+                                state.siteCooldowns[siteId] = clock() + 8
+                                R.automationStatus = "Raid 背包已满，停止本轮取物"
+                                return
+                            end
+                            state.siteCooldowns[siteId] = clock() + 3
+                            break
+                        end
+                    end
+                end
+            end
+            if moved > 0 then R.automationStatus = string.format("Raid 本轮完成搬运 %d 件", moved) end
+        end)
+        state.raidBusy = false
+        if not ok then R:issue("minigames/raidLoot", err) end
     end
 
-    function panel.enqueue(frame)
-        if paint then paint(frame) end
-    end
+    function R:updateRaidAutomation()
+        if not (R.running and R.settings.autoRaid) or (type(R.blocked) == "function" and R:blocked()) then return end
+        local cutClient = mod("RaidCut")
+        if type(cutClient) == "table" and cutClient.IsOpen == true then return end
+        local ring = mod("LockRing")
+        if (type(ring) == "table" and ring.IsOpen == true) or self.lockSession ~= nil then
+            self.automationStatus = "Raid 撬环进行中（由自动开锁按压处理）"
+            return
+        end
+        if state.raidBusy or R.promptHolding then return end
+        local character, _, root = R:body()
+        if not character or not root then return end
 
-    function panel.snapshot()
-        local copy=table.clone(state.stats)
-        copy.readErrors=table.clone(state.readErrors)
-        copy.hudActive=hud.bg~=nil
-        copy.hudVisible=hud.bg~=nil and hud.bg.Visible==true
-        copy.markerActive=marker~=nil
-        return copy
-    end
+        local now = clock()
+        local properties = mod("Properties")
+        local bestPrompt, bestPoint, bestSite, bestScore = nil, nil, nil, math.huge
+        for _, prompt in ipairs(refreshPrompts()) do
+            local point = pointOfPrompt(prompt)
+            if point then
+                local distance = (point - root.Position).Magnitude
+                local promptCooldown = (self.promptCooldown and self.promptCooldown[prompt]) or 0
+                local cooldown = math.max(promptCooldown, state.cooldowns[prompt] or 0)
+                if now >= cooldown then
+                    local siteId = promptSiteId(prompt)
+                    local rec = nil
+                    if siteId and properties and type(properties.Record) == "function" then
+                        local ok, result = pcall(properties.Record, properties, siteId)
+                        if ok then rec = result end
+                    end
+                    local skip = false
+                    if rec and type(rec.GetAttribute) == "function" then
+                        local ok, vaultOpen = pcall(rec.GetAttribute, rec, "VaultOpen")
+                        local okF, forfeit = pcall(rec.GetAttribute, rec, "Forfeit")
+                        local okP, panel = pcall(rec.GetAttribute, rec, "Panel")
+                        vaultOpen = ok and vaultOpen == true or okF and forfeit == true
+                        if prompt.Name == "RaidCut" and (vaultOpen or okP and panel == "Off") then skip = true end
+                        if prompt.Name == "RaidLock" and (vaultOpen or okP and panel ~= "Off") then skip = true end
+                        if prompt.Name == "RaidVault" and not vaultOpen then skip = true end
+                        if prompt.Name == "RaidCut" then local _, cv = pcall(rec.GetAttribute, rec, "Cutter"); if not isMineOrFree(cv) then skip = true end end
+                        if prompt.Name == "RaidLock" then local _, pv = pcall(rec.GetAttribute, rec, "Picker"); if not isMineOrFree(pv) then skip = true end end
+                        if siteId and (state.siteCooldowns[siteId] or 0) > now and (prompt.Name == "RaidVault" or prompt.Name == "RaidCash") then skip = true end
+                    end
+                    if not skip then
+                        local priority = PROMPT_KINDS[prompt.Name] or 6
+                        if prompt.Name == "RaidVault" and rec then
+                            local okCash, cash = pcall(rec.GetAttribute, rec, "RaidCash")
+                            if okCash and type(cash) == "number" and cash > 0 then priority = 6 end
+                        end
+                        local score = priority * 100 + math.min(distance, 80)
+                        if score < bestScore then
+                            bestPrompt, bestPoint, bestSite, bestScore = prompt, point, siteId, score
+                        end
+                    end
+                end
+            end
+        end
 
-    function panel.guiState()
-        return {gui=powerGui,bg=hud.bg,lines=hud.lines,marker=marker}
-    end
-
-    local function clearHudObjects()
-        marker=nil
-        if powerGui then pcall(function() powerGui:Destroy() end);powerGui=nil end
-        for i=1,#hud.lines do hud.lines[i]=nil end
-        hud.bg=nil
-        state.hudSignature=nil
-    end
-
-    local function cleanup()
-        clearHudObjects()
-        applied={}
-        R.powerPanelLastFrame=nil
-    end
-    function R:stopPowerPanel() cleanup() end
-    function R:clearPowerPanelForUnload() cleanup() end
-
-    R:every("UI/powerPanel",0.5,function()
-        if not R.settings.powerPanel and not R.settings.powerHud then
-            if not state.offLabelSent then
-                state.offLabelSent=true
-                state.perkDetail=""
-                local off=table.freeze(offFrame())
-                if paint then paint(off) end
-                state.hudSignature=nil
-                if hud.bg or marker then clearHudObjects() end
+        if not bestPrompt then
+            -- Vault open but its prompt disabled/unregistered: try direct loot for nearby active Raid records.
+            if properties and type(properties.Records) == "function" and (state.siteCooldowns.__all or 0) <= now then
+                local ok, records = pcall(properties.Records, properties)
+                if ok and type(records) == "table" then
+                    for siteId, rec in pairs(records) do
+                        if type(siteId) == "string" and type(rec) == "table" and type(rec.GetAttribute) == "function"
+                            and rec:GetAttribute("VaultOpen") == true and (state.siteCooldowns[siteId] or 0) <= now then
+                            local marker = properties.Marker and properties.Marker(siteId, "Vault")
+                            if marker and root.Position then
+                                local pos = type(marker) == "userdata" and marker.Position or marker
+                                if type(pos) == "table" or typeof(pos) == "Vector3" or typeof(pos) == "userdata" then
+                                    local okD, dist = pcall(function() return (pos - root.Position).Magnitude end)
+                                    if okD and dist <= 22 then
+                                        state.siteCooldowns[siteId] = now + 6
+                                        local thread = driver.spawn(function() R:runRaidLoot(siteId) end)
+                                        if type(thread) == "thread" and R.nativeTasks then R.nativeTasks[thread] = true end
+                                        return
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
             end
             return
         end
-        state.offLabelSent=false
-        if not R.labelsReady and not R.settings.powerHud then return end
-        local frame=panel.collect()
-        R.powerPanelLastFrame=frame
-        if paint then paint(frame) end
-        paintHud(frame)
-        syncHudVisibility()
-    end,{"powerPanel","powerHud"})
 
-    R.powerPanel=panel
-    return panel
+        local reach = tonumber(bestPrompt.MaxActivationDistance) or 10
+        reach = math.clamp(reach - 1.5, 3, 14)
+        local distance = (bestPoint - root.Position).Magnitude
+        if distance > reach then
+            self.automationStatus = "Raid 接近目标：" .. tostring(bestPrompt.Name)
+            if type(R.navigate) == "function" then R:navigate(bestPoint, math.max(reach - 2, 2), true) end
+            return
+        end
+        if type(R.stopNavigation) == "function" then R:stopNavigation() end
+
+        if bestPrompt.Name == "RaidVault" and bestSite then
+            state.siteCooldowns[bestSite] = now + 6
+            local thread = driver.spawn(function() R:runRaidLoot(bestSite) end)
+            if type(thread) == "thread" and R.nativeTasks then R.nativeTasks[thread] = true end
+            return
+        end
+
+        if type(R.interact) == "function" then
+            R:interact({Prompt = bestPrompt, Kind = "raid"})
+            state.cooldowns[bestPrompt] = now + (bestPrompt.Name == "RaidCut" and 4 or 3)
+        end
+    end
+
+    local priorOnSetting = R.onSetting
+    R.onSetting = function(self, name, value)
+        if priorOnSetting then priorOnSetting(self, name, value) end
+        if (name == "autoCut" or name == "autoRaid") and not self.settings.autoCut and not self.settings.autoRaid then
+            self:stopMinigames()
+        end
+    end
+    R:every("minigames/cut", 0.1, function() R:updateCutAutomation() end, {"autoCut", "autoRaid"})
+    R:every("minigames/raid", 0.4, function() R:updateRaidAutomation() end, {"autoRaid"})
 end
 
 end)()
@@ -11617,7 +11066,7 @@ return function(R, MakeLibrary, InstallStatus)
     library.ToggleKeybind=Enum.KeyCode.RightShift
     local window=library:CreateWindow({Title="83200528182906 · Obs",Footer="v"..R.version.." · RightShift 菜单 / F8 停止 / End 卸载",Center=true,AutoShow=true,Resizable=true})
     local tabs={}
-    for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","能力血清","超级速度","载具","攻击","自动化","设置"}) do tabs[name]=window:AddTab(name) end
+    for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","载具","攻击","自动化","设置"}) do tabs[name]=window:AddTab(name) end
     local syncing=false
     local profileInputError
     local function applyKeybindPanel()
@@ -11650,7 +11099,7 @@ return function(R, MakeLibrary, InstallStatus)
     end
     local function toggle(box,key,label)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
-        if (key=="silent" or key=="aim" or key=="trigger") and type(object.AddKeyPicker)=="function" then
+        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot") and type(object.AddKeyPicker)=="function" then
             object:AddKeyPicker("P832_"..key.."Key",{
                 Default=(key=="trigger") and "Q" or "None",
                 Mode="Toggle",
@@ -11798,58 +11247,6 @@ return function(R, MakeLibrary, InstallStatus)
     right=tabs["移动与能力"]:AddRightGroupbox("飞行限制解除")
     toggle(right,"flightUseGear","解除飞行禁止（飞行时可拿枪 / 炸弹 / 近战）")
     right:AddLabel("仅本地角色在 Flying 状态下让 Inventory.Aloft 返回 false，服务端仍可能拒绝装备或开火；关闭 / 卸载 / 重生恢复原函数。",true)
-    left=tabs["能力血清"]:AddLeftGroupbox("能力状态与熟练度")
-    toggle(left,"powerPanel","启用能力血清面板")
-    local powerCurrentLabel=left:AddLabel("未开启（开启「启用能力血清面板」后显示）",true)
-    left=tabs["能力血清"]:AddLeftGroupbox("全能力熟练度（8 能力）")
-    local powerMasteryLabel=left:AddLabel("未开启",true)
-    left=tabs["能力血清"]:AddLeftGroupbox("当前能力 Perks / 专长说明")
-    local powerPerksLabel=left:AddLabel("当前没有激活能力明细",true)
-    left:AddLabel("熟练度读取自 PlayerState Progression.PowerMastery，与原生能力菜单同源；不修改熟练度或属性。",true)
-    right=tabs["能力血清"]:AddRightGroupbox("血清状态与概率")
-    dropdown(right,"serumDose","针剂详情目标",{"自动（手持优先）","SerumV","SerumV1","SerumV1Lab","SerumV1Patriot","TempV","TempVTutorial","VIncubator","SerumVBound","SerumV1Bound","TempVBound","VIncubatorBound"})
-    local serumStatusLabel=right:AddLabel("未开启",true)
-    right=tabs["能力血清"]:AddRightGroupbox("抽取概率与保底（只读预测）")
-    local serumProbLabel=right:AddLabel("未开启",true)
-    right:AddLabel("概率来自客户端 SerumV 权重表与本地 SerumPity 计数预测；实际抽取结果由服务器决定。",true)
-    left=tabs["能力血清"]:AddLeftGroupbox("Jumper 瞬移参数与预览")
-    toggle(left,"teleportPreview","显示瞬移落点预览（镜头射线 + 屏幕标记）")
-    local teleportLabel=left:AddLabel("未开启",true)
-    right=tabs["能力血清"]:AddRightGroupbox("屏幕精简悬浮")
-    toggle(right,"powerHud","显示屏幕精简面板（左上）")
-    right:AddLabel("精简面板在屏幕左上，避开右上角威胁面板；关闭、F8 或卸载即清除绘制。",true)
-    right:AddLabel("整个面板只读：不发远程请求、不写角色属性、不修改任何游戏函数。",true)
-    if type(R.bindPowerPanelLabels)=="function" then
-        R:bindPowerPanelLabels({PowerCurrent=powerCurrentLabel,PowerMastery=powerMasteryLabel,PowerPerks=powerPerksLabel,
-            SerumStatus=serumStatusLabel,Teleport=teleportLabel,SerumProb=serumProbLabel})
-    end
-    left=tabs["超级速度"]:AddLeftGroupbox("1 · 极速与加速")
-    toggle(left,"ssMotion","启用极速 / 起步 / 加速度配置")
-    slider(left,"ssSpeedScale","四档极速倍率",0.5,3,2)
-    slider(left,"ssEntry","起步速度（studs/s）",50,600)
-    slider(left,"ssAccelScale","加速度倍率",0.5,5,2)
-    left:AddLabel("需要 ATrain；使用游戏原来的能力键启停。关闭菜单后应用配置。",true)
-    left=tabs["超级速度"]:AddLeftGroupbox("2 · 自动升档")
-    toggle(left,"ssShift","启用自定义自动升档")
-    slider(left,"ssStrideAt","Stride 升档时间（秒）",0.1,10,2)
-    slider(left,"ssMachAt","Mach 升档时间（秒）",0.2,20,2)
-    slider(left,"ssHyperAt","Hyper 升档时间（秒）",0.3,30,2)
-    dropdown(left,"ssMaxStage","最高自动档",{"Burst","Stride","Mach","Hyper"})
-    left:AddLabel("升档时间须依次递增；Hyper 仍需要原有强化状态。",true)
-    right=tabs["超级速度"]:AddRightGroupbox("固定心率 / 原生状态")
-    toggle(right,"heartLock","固定心率（仅本地读数）")
-    slider(right,"heartBpm","固定心率 BPM",70,200)
-    local speedAbilityLabel=right:AddLabel("适配已关闭",true)
-    right:AddLabel("同步影响本地心率 HUD；下方同时显示原生心率，不阻止服务器心脏病。",true)
-    right:AddLabel("ATrain 奔跑时，地面驱动和导航暂时让路。",true)
-    right=tabs["超级速度"]:AddRightGroupbox("10 · 急停 / 甩尾 / 转向")
-    toggle(right,"ssHandling","启用操控配置")
-    slider(right,"ssTurnScale","转向倍率",0.5,4,2)
-    slider(right,"ssBrakeScale","减速力度倍率",0.5,4,2)
-    slider(right,"ssStopTime","急停基准时长（秒）",0.08,1.5,2)
-    slider(right,"ssDriftTurn","甩尾转向比例",0.05,1,2)
-    slider(right,"ssDriftHold","进入甩尾所需奔跑时间（秒）",0,10,2)
-    slider(right,"ssDriftTime","甩尾持续时长倍率",0.25,2,2)
     left=tabs["载具"]:AddLeftGroupbox("13 · 驾驶强化")
     toggle(left,"vehicle","启用当前驾驶载具强化")
     slider(left,"vehicleScale","动力 / 最高速度倍率",1,3,2)
@@ -11871,7 +11268,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"autoDrive","自动驶向任务 / 撤离并下车")
     right:AddLabel("通过原生 Drive 提示上车；Threat 距离内自动反向撤离。自动驾驶依赖 VirtualInputManager。",true)
     left=tabs["攻击"]:AddLeftGroupbox("小游戏 / 交互协议")
-    toggle(left,"autoRaid","自动 Raid：撬锁提示 / 金库取物")
+    toggle(left,"autoRaid","自动 Raid 全流程（烧焊→撬环→取物）")
     toggle(left,"autoSerumBox","自动血清箱（Begin → Solve → Unlock → Take）")
     toggle(left,"autoPowerBox","自动配电箱 Plug / Step 充电")
     toggle(left,"autoAirdrop","自动打开空投")
@@ -11883,7 +11280,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"autoExit","自动撤离 / 提取提示")
     slider(left,"advRange","自动交互距离",5,40,0)
     left:AddLabel("协议自动化直接发送本地原生动作或 Network；服务器可能校验时间、距离、工具、冷却。",true)
-    left:AddLabel("自动 Raid 的撬环 / 烧焊仍由原生界面或服务器校验，被拒绝会显示在状态中。",true)
+    left:AddLabel("自动 Raid 按顺序切板、撬环并搬运，仍需自带喷灯和撬锁工具；仍受距离与服务器校验限制。",true)
     left=tabs["攻击"]:AddLeftGroupbox("高价值容器")
     toggle(left,"lootPriority","优先搜刮容器（证物柜 > 保险箱 > 帮派补给箱 > 带锁箱）")
     toggle(left,"autoSafes","仅自动搜刮证物柜 / 保险箱 / 锁箱 / 补给箱")
@@ -11910,6 +11307,7 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("大亨击杀阶段已自动索敌并瞄准开火，兼容静默瞄准+自动扳机；游艇阶段建议开启载具自动驾驶；工具需自行携带。",true)
     toggle(left,"loot","自动搜刮 / 拾取")
     toggle(left,"pocket","自动扒窃与小游戏按压")
+    toggle(left,"autoCut","自动烧焊切板（喷灯沿核心外框闭合切割）")
     toggle(left,"lockpick","自动开锁按压")
     toggle(left,"quickInteract","快速交互（缩短本地长按）")
     slider(left,"quickHold","交互长按秒数",0,1,2)
@@ -12006,15 +11404,15 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"卸载",function()R:Unload()end)
     right:AddLabel("本地构建已核对所给快照；线上协议、权限及服务器效果仍需实测。",true)
     library:OnUnload(function() R.inLibraryUnload=true;R:Unload();R.inLibraryUnload=false end)
-    R.statusRenderer=InstallStatus(R,{status=statusLabel,job=jobLabel,gun=gunLabel,fist=fistLabel,melee=meleeLabel,profile=profileLabel,speed=speedAbilityLabel,car=carLabel})
+    R.statusRenderer=InstallStatus(R,{status=statusLabel,job=jobLabel,gun=gunLabel,fist=fistLabel,melee=meleeLabel,profile=profileLabel,car=carLabel})
     applyKeybindPanel()
-    library:Notify("已加载 · 16 项功能分组 · RightShift 菜单",5)
+    library:Notify("已加载 · 8 个选项卡 · RightShift 菜单",5)
 end
 
 end)()
 
 local Start = (function()
-return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, InstallMotion, InstallAutomation, InstallSupport, BuildUI, NewUIContext, MakeMeleeSweep, InstallSuperSpeed, InstallConfiguration, InstallStatus, InstallCharacterControl, InstallAdvanced, environment, InstallPowerPanel)
+return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, InstallMotion, InstallAutomation, InstallSupport, BuildUI, NewUIContext, MakeMeleeSweep, InstallConfiguration, InstallStatus, InstallCharacterControl, InstallAdvanced, environment, InstallMinigames)
     local KEY = "__Place83200528182906Obs"
     if game.PlaceId ~= 83200528182906 then warn("[832 Obs] PlaceId 不匹配，已停止初始化"); return end
     local uiContext=NewUIContext()
@@ -12027,7 +11425,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.14.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.15.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -12038,9 +11436,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,fistRange=false,fistScale=2,meleeRange=false,meleeScale=2,
             fistSpeed=false,fistInterval=2,fistAction=2,fistRecovery=0.5,
-            heartLock=false,heartBpm=70,
-            ssMotion=false,ssShift=false,ssHandling=false,ssSpeedScale=1,ssEntry=210,ssAccelScale=1,ssStrideAt=1.6,ssMachAt=5,ssHyperAt=8,ssMaxStage="Hyper",
-            ssTurnScale=1,ssBrakeScale=1,ssStopTime=0.55,ssDriftTurn=0.25,ssDriftHold=5,ssDriftTime=1,profileName="默认",profileChoice="默认",showKeybinds=false,
+            profileName="默认",profileChoice="默认",showKeybinds=false,
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
             autoEscape=false,autoMugging=false,autoExit=false,advRange=12,lootPriority=false,autoSafes=false,
@@ -12049,8 +11445,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             autoThrow=false,autoCombo=false,infiniteAmmo=false,smartTarget=false,
             zeroGunSway=false,weaponDamageScale=1,weaponHeadScale=1,weaponPierce=0,weaponProjectileScale=1,weaponPelletScale=1,weaponRangeScale=1,
             autoVehicle=false,autoDrive=false,threatPanel=false,threatRange=120,
-            -- v1.8 read-only power / serum panel (default OFF, no network or hooks)
-            powerPanel=false,powerHud=false,teleportPreview=false,serumDose="自动（手持优先）",
+            autoCut=false,
         }}
     R.Services = {Players=Players,RunService=game:GetService("RunService"),Input=game:GetService("UserInputService"),Workspace=game:GetService("Workspace"),
         RS=game:GetService("ReplicatedStorage"),Http=game:GetService("HttpService"),Gui=game:GetService("GuiService"),Prompts=game:GetService("ProximityPromptService"),Pathfinding=game:GetService("PathfindingService"),Collection=game:GetService("CollectionService")}
@@ -12066,7 +11461,6 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         SuperPunchRules="Gameplay/Combat/SuperPunch",
         BladeSweep="Gameplay/Combat/BladeSweep",Body="Gameplay/Character/Body",HitBody="Gameplay/Character/HitBody",LimbConstants="Gameplay/Character/LimbSystem/Constants",CustomAnimation="Gameplay/CustomAnimation",
         NPCCombat="Client/Pedestrians/Combat",
-        SpeedClient="Client/SuperSpeed",SpeedRules="Gameplay/Movement/SuperSpeed",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
         Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",
@@ -12080,8 +11474,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         ThrowRules="Gameplay/Weapons/Throwables",Properties="Gameplay/World/Properties",
         InventoryRules="Gameplay/Inventory",
         Markers="Client/Markers",RigDial="Client/Rig/Dial",
-        SerumRules="Gameplay/Weapons/SerumV",MasteryRules="Gameplay/Progression/PowerMastery",
-        TeleportRules="Gameplay/Movement/Teleport",PowerPerksRules="Client/PowerPerks",Localization="Utility/Localization"}
+        RaidCut="Client/Raids/Cut",RaidTools="Client/Raids/Tools",CutRules="Gameplay/World/Properties/Cut",Localization="Utility/Localization"}
     R.paths=paths
     function R:issue(key,message)
         message=tostring(message)
@@ -12259,16 +11652,16 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
     R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel","powerPanel","powerHud","teleportPreview"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreHeart","restoreSuperSpeed","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopPowerPanel"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
@@ -12285,9 +11678,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.unloading=true
         self:Stop()
         self.running=false
-        if self.clearPowerPanelForUnload then pcall(self.clearPowerPanelForUnload,self) end
         for _,connection in ipairs(self.connections) do pcall(function()connection:Disconnect()end) end
-        self.cleanupIncomplete=self.staminaHook~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
+        self.cleanupIncomplete=self.staminaHook~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
         for group in pairs(self.ledger.Groups) do if not self.ledger:restore(group) then self.cleanupIncomplete=true;self:issue(group,"卸载恢复失败") end end
         if self.clearDrawings then self:clearDrawings() end
         for thread in pairs(self.nativeTasks) do
@@ -12300,16 +11692,16 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     end
     function R:Diagnostics()
         return {version=self.version,placeId=game.PlaceId,running=self.running,modules=table.clone(self.status),issues=table.clone(self.issues),
-            automation=self.automationStatus,target=self.target and self.target.Model.Name or nil,settings=table.clone(self.settings),queue=self.queue.snapshot(),uiContext=self.uiContext.snapshot(),statusUI=self.statusRenderer and self.statusRenderer.snapshot() or nil,powerPanel=self.powerPanel and self.powerPanel.snapshot() or nil}
+            automation=self.automationStatus,target=self.target and self.target.Model.Name or nil,settings=table.clone(self.settings),queue=self.queue.snapshot(),uiContext=self.uiContext.snapshot(),statusUI=self.statusRenderer and self.statusRenderer.snapshot() or nil}
     end
-    InstallWorld(R);InstallCombat(R);InstallMotion(R);InstallAutomation(R);InstallSupport(R);InstallSuperSpeed(R);InstallConfiguration(R);InstallCharacterControl(R);InstallAdvanced(R)
-    if type(InstallPowerPanel)=="function" then InstallPowerPanel(R) end
+    InstallWorld(R);InstallCombat(R);InstallMotion(R);InstallAutomation(R);InstallSupport(R);InstallConfiguration(R);InstallCharacterControl(R);InstallAdvanced(R)
+    if type(InstallMinigames)=="function" then InstallMinigames(R) end
     environment[KEY]=R
     R:connect(R.Services.Input.WindowFocusReleased,function()
         R.focused=false;R:releaseInputs();R:stopNavigation();R:releaseGroundDrive()
     end,true)
     R:connect(R.Services.Input.WindowFocused,function() R.focused=true end,true)
-    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();assert(R:restoreHeart(),"重生时心率读数接口恢复失败");assert(R:restoreSuperSpeed(),"重生时超级速度引用恢复失败");assert(R:restoreMelee(),"重生时拳头引用恢复失败");R.ledger:restore("gun");if R.advReset then R:advReset() end end,true)
+    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();assert(R:restoreMelee(),"重生时拳头引用恢复失败");R.ledger:restore("gun");if R.advReset then R:advReset() end end,true)
     R:connect(R.Services.Input.InputBegan,function(input,processed)
         if processed or R.Services.Input:GetFocusedTextBox() then return end
         if input.KeyCode==Enum.KeyCode.End then R:Unload()
@@ -12343,7 +11735,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                             -- record the issue without auto-disabling on it.
                             local visualLoops={
                                 ["world/esp"]=true,["combat/view"]=true,["combat/wall"]=true,
-                                ["advanced/hud"]=true,["UI/powerPanel"]=true,
+                                ["advanced/hud"]=true,
                             }
                             if visualLoops[name] then
                                 local okRec=pcall(function()
@@ -12375,8 +11767,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                         R:issue(name,message)
                         if name:sub(1,7)=="combat/" then pcall(R.releaseInputs,R) end
                         if name=="combat/melee" then pcall(R.restoreMelee,R) end
-                        if name=="powers/superSpeed" then pcall(R.restoreSuperSpeed,R) end
-                        if name=="character/heart" then pcall(R.restoreHeart,R) end
+                        if name:sub(1,11)=="minigames/" then pcall(R.stopMinigames,R) end
                                 if name=="motion/ground" then pcall(R.stopNavigation,R);pcall(R.releaseGroundDrive,R) end
                         if name=="automation/minigames" then pcall(R.clearMinigames,R) end
                         if name=="support/stamina" then pcall(R.restoreStamina,R) end
@@ -12410,6 +11801,6 @@ end
 
 end)()
 local environment = type(getgenv) == "function" and getgenv() or _G
-local runtime = Start(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, InstallMotion, InstallAutomation, InstallSupport, BuildUI, NewUIContext, MakeMeleeSweep, InstallSuperSpeed, InstallConfiguration, InstallStatus, InstallCharacterControl, InstallAdvanced, environment, InstallPowerPanel)
+local runtime = Start(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, InstallMotion, InstallAutomation, InstallSupport, BuildUI, NewUIContext, MakeMeleeSweep, InstallConfiguration, InstallStatus, InstallCharacterControl, InstallAdvanced, environment, InstallMinigames)
 if runtime and runtime.running then runtime:Run() end
 return runtime
