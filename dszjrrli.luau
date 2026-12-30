@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.12.2 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.12.3 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -12048,7 +12048,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.12.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.12.3",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -12235,17 +12235,50 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         end
         error("无法挂载 Obs 界面")
     end
-    -- Hidden GUI container for our own ESP outline/FOV objects: gethui() first
-    -- (hidden from game scripts on Potassium), then CoreGui, then PlayerGui.
+    -- Hidden GUI container for our own ESP outline/FOV objects. Potassium's
+    -- gethui() returns CoreGui.RobloxGui and itself succeeds even when the
+    -- thread lacks the Plugin capability needed to write under it; CoreGui has
+    -- the same restriction, while PlayerGui stays writable at identity 2.
+    -- Probe writability with a tiny throwaway Folder before handing out a
+    -- container so overlays/ESP fall back to PlayerGui instead of erroring.
+    function R:containerWritable(container)
+        if not container then return false end
+        local ok=pcall(function()
+            local probe=Instance.new("Folder")
+            probe.Name="Obs832Probe"
+            probe.Archivable=false
+            probe.Parent=container
+            probe.Parent=nil
+            probe:Destroy()
+        end)
+        return ok==true
+    end
+    function R:tryContainerIdentity()
+        local entry=self.uiContext and self.uiContext.entry
+        if type(entry)~="number" or type(setthreadidentity)~="function" then return end
+        pcall(setthreadidentity,entry)
+    end
     function R:hiddenContainer()
+        if self.espForcePlayerGui then
+            local pg=self.Player:FindFirstChildOfClass("PlayerGui")
+            if pg then self.espContainerKind="PlayerGui";return pg end
+            self.espForcePlayerGui=nil
+        end
+        self:tryContainerIdentity()
         if type(gethui)=="function" then
             local ok,parent=pcall(gethui)
-            if ok and parent then return parent end
+            if ok and parent and self:containerWritable(parent) then self.espContainerKind="gethui";return parent end
         end
         local ok,core=pcall(function() return game:GetService("CoreGui") end)
-        if ok and core then return core end
-        return self.Player:FindFirstChildOfClass("PlayerGui")
+        if ok and core and self:containerWritable(core) then self.espContainerKind="CoreGui";return core end
+        local playerGui=self.Player:FindFirstChildOfClass("PlayerGui")
+        self.espContainerKind="PlayerGui"
+        return playerGui
     end
+    -- Called by feature loops when a GUI/Highlight operation still fails with
+    -- a capability error (e.g. the container became read-only after creation).
+    -- Rebuilds visual caches against the next writable container instead of
+    -- turning the user's feature toggle off.
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
@@ -12319,10 +12352,44 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                     loop.At=now+loop.Interval
                     local ok,message=pcall(loop.Callback,loop.Interval)
                     if not ok then
-                        if tostring(message):find("lacking capability",1,true) then
+                        local text=tostring(message)
+                        if text:find("lacking capability",1,true) then
                             local current=nil
                             if type(getthreadidentity)=="function" then local got,value=pcall(getthreadidentity);if got then current=value end end
-                            message=tostring(message)..string.format("（线程身份 %s / 入口 %s）",tostring(current),tostring(R.uiContext and R.uiContext.entry))
+                            message=text..string.format("（线程身份 %s / 入口 %s）",tostring(current),tostring(R.uiContext and R.uiContext.entry))
+                            -- Permission errors on our own visual containers
+                            -- degrade to another container (PlayerGui) instead
+                            -- of turning the feature off. Other loops still
+                            -- record the issue without auto-disabling on it.
+                            local visualLoops={
+                                ["world/esp"]=true,["combat/view"]=true,["combat/wall"]=true,
+                                ["advanced/hud"]=true,["UI/powerPanel"]=true,
+                            }
+                            if visualLoops[name] then
+                                local okRec=pcall(function()
+                                    R:tryContainerIdentity()
+                                    R.espForcePlayerGui=true
+                                    if name=="world/esp" then
+                                        pcall(R.clearDrawings,R)
+                                        R.worldGui=nil
+                                        R.highlightFolder=nil
+                                        R.actorSlots={}
+                                        R.markerSlots={}
+                                        R.actorVisuals={}
+                                        R.markerVisuals={}
+                                        R.overlays={}
+                                        R.espDrawn=false
+                                    elseif name=="combat/view" then
+                                        if R.fovGui then pcall(function() R.fovGui:Destroy() end) end
+                                        R.fovGui=nil;R.fovRing=nil
+                                    elseif name=="combat/wall" then
+                                        if R.wallGui then pcall(function() R.wallGui:Destroy() end) end
+                                        R.wallGui=nil;R.wallLine=nil;R.wallText=nil
+                                    end
+                                end)
+                                message=message..(okRec and "（已切换到可写容器重试）" or "（切换容器失败）")
+                                continue
+                            end
                         end
                         for _,flag in ipairs(loop.Flags) do R:off(flag,message,true) end
                         R:issue(name,message)
