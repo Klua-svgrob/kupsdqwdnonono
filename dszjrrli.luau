@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.13.2 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.14.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7338,7 +7338,7 @@ return function(R)
         if R:blocked() then R:restoreSilentBulletHooks();R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.remoteFire or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
         if st.ragebot then
             R.ragebotTarget=R:selectRageTarget()
@@ -7348,7 +7348,7 @@ return function(R)
         local silentWantsBullet=(st.silent or st.ragebot) and st.silentMode=="改子弹"
         if st.tk or st.laser or R.advAimEnabled or ((st.silent or st.ragebot) and not silentWantsBullet) then R:installAim() else R.ledger:restore("aim") end
         if silentWantsBullet then R:installSilentBulletHooks() else R:restoreSilentBulletHooks() end
-    end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","remoteFire","tasks"})
+    end,{"aim","silent","ragebot","autoCombat","trigger","autoWall","tk","laser","farm","manager","wallPreview","autoThrow","autoCombo","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","smartTarget","bulletTeleport","tasks"})
     R:every("combat/gun",0.2,function()
         local st=R.settings
         if not st.weaponMods and not st.fullAuto and not st.infiniteAmmo then R.ledger:restore("gun");R.gunPatchState=nil;return end
@@ -7391,7 +7391,7 @@ return function(R)
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
         local autoWallHit=st.autoWall and R.autoWallTarget and target and R.autoWallTarget.Model==target.Model and os.clock()-R.autoWallTarget.At<0.35
         local rageFire=st.ragebot and R.ragebotTarget~=nil and R:ragebotShouldFire(R.ragebotTarget)
-        local fire=st.autoCombat or st.trigger or farm or taskFight or autoWallHit or st.remoteFire or rageFire
+        local fire=st.autoCombat or st.trigger or farm or taskFight or autoWallHit or rageFire
         local laser,tk=R:module("LaserRules"),R:module("TKRules")
         local inventory=R:module("Inventory")
         local equipped=inventory and inventory.GetEquippedItem()
@@ -7418,27 +7418,12 @@ return function(R)
             local tkClient=R:module("TK")
             if tkClient and tkClient.Mode and tkClient.Mode()=="Holding" then R:input("primary",false);fire=false end
         end
-        local rageRemote=rageFire and st.ragebotRemote
-        if (st.remoteFire or rageRemote) and gun and not laserActive and not tkActive then
-            local remote=(fire or rageRemote) and R:remoteFireShot(rageRemote and R.ragebotTarget or target,gun,rageRemote==true) or "idle"
-            if remote~="idle" and remote~="ineligible" and remote~="unsupported" and remote~="error" then
-                R:input("primary",false)
-                return
-            end
-            if remote=="unsupported" or remote=="error" then
-                R.status.RemoteFire="原生开火例程不可用，回退输入开火"
-            elseif remote=="ineligible" then
-                R.status.RemoteFire="当前枪械走原生输入开火"
-            end
-        elseif not st.remoteFire and R.status.RemoteFire then
-            R.status.RemoteFire=nil
-        end
         if fire and gun and gun.Mode=="Semi" then
             local interval=math.max(1/(gun.FireRate or 4),0.05)
             local phase=os.clock()%(interval+dt)
             R:input("primary",phase<interval)
         else R:input("primary",fire==true) end
-    end,{"autoCombat","trigger","farm","tk","laser","tasks","autoWall","remoteFire"})
+    end,{"autoCombat","trigger","farm","tk","laser","tasks","autoWall"})
     R:every("powers/telekinesis",0.15,function()
         if not R.settings.tk or R:blocked() then R.tkTarget=nil;return end
         local character,_,root=R:body()
@@ -7854,248 +7839,6 @@ return function(R)
         end
     end,{"bulletTeleport"})
 
-    -- Remote fire ("远程开火"): issue shots by calling the native single-shot
-    -- routine (FireOne) inside Client/Guns directly instead of letting a synthetic
-    -- primary input drive the render-step gun state machine. The routine is found
-    -- through Client/Guns.Init's function upvalues and cross-checked against the
-    -- exported _test helpers, so every shot still runs the native aim, wall,
-    -- packet, local bullet and Hit claim pipeline. Shots keep the gun's own
-    -- FireRate cadence and the native act / reload / dry / facing gates; a held
-    -- physical trigger leaves firing to the native input path.
-    local REMOTE_FACING_REACH=math.rad(20)
-    local REMOTE_FACING_WAIT=0.3
-    local REMOTE_FACING_HELD={"NoFacing","ClientNoFacing","WallRunning","GojoWallWalking","_ClientGetupTweening"}
-    local REMOTE_STATUS={busy="角色当前无法开火",reloading="换弹中",dry="弹匣为空",blocked="当前姿势不能开火",facing="等待角色转向"}
-    local function remoteFireable(gun)
-        return type(gun)=="table" and (gun.Mode=="Auto" or gun.Mode=="Semi")
-            and gun.Rocket==nil and gun.SpinUp==nil and gun.Recharge~=true
-            and not (type(gun.Salvo)=="table" and (tonumber(gun.Salvo.Count) or 0)>1)
-            and C.finite(gun.FireRate) and gun.FireRate>0
-    end
-    function R:remoteFireTests()
-        local module=self:module("Guns")
-        local tests=type(module)=="table" and rawget(module,"_test") or nil
-        return type(tests)=="table" and tests or nil
-    end
-    function R:remoteFireRoutine()
-        if type(debug.getupvalues)~="function" then return nil end
-        local module=self:module("Guns")
-        if type(module)~="table" then return nil end
-        local cached=self.remoteFireCache
-        if cached and cached.Module==module and cached.Init==rawget(module,"Init") and type(cached.Routine)=="function" then
-            return cached.Routine
-        end
-        local tests=rawget(module,"_test")
-        local init=rawget(module,"Init")
-        if type(tests)~="table" or type(init)~="function" then return nil end
-        local claim,walled,shotAim=tests.Claim,tests.Walled,tests.ShotAim
-        if type(claim)~="function" or type(walled)~="function" or type(shotAim)~="function" then return nil end
-        local function matches(fn)
-            if type(fn)~="function" or fn==init then return false end
-            local ok,values=pcall(debug.getupvalues,fn)
-            if not ok or type(values)~="table" then return false end
-            local hasClaim,hasWalled,hasAim=false,false,false
-            for _,value in pairs(values) do
-                if value==claim then hasClaim=true
-                elseif value==walled then hasWalled=true
-                elseif value==shotAim then hasAim=true end
-            end
-            return hasClaim and hasWalled and hasAim
-        end
-        local ok,top=pcall(debug.getupvalues,init)
-        if not ok or type(top)~="table" then return nil end
-        local routine=nil
-        for _,value in pairs(top) do
-            if matches(value) then routine=value;break end
-            if type(value)=="function" then
-                local okInner,inner=pcall(debug.getupvalues,value)
-                if okInner and type(inner)=="table" then
-                    for _,candidate in pairs(inner) do
-                        if matches(candidate) then routine=candidate;break end
-                    end
-                end
-            end
-            if routine then break end
-        end
-        if not routine then return nil end
-        self.remoteFireCache={Module=module,Init=init,Routine=routine}
-        return routine
-    end
-    -- Same CanAct conditions the native step applies before it fires.
-    function R:remoteFireCanAct(character)
-        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
-        if not humanoid or type(humanoid.Health)~="number" or humanoid.Health<=0 then return false end
-        for _,name in ipairs({"Downed","Ragdolled","Stunned"}) do
-            if character:GetAttribute(name)==true then return false end
-        end
-        if character:GetAttribute("CyberSighted")~=nil then return false end
-        local powers=self:module("Powers")
-        if type(powers)=="table" and type(powers.Busy)=="function" then
-            local ok,busy=pcall(powers.Busy,character)
-            if ok and busy~=nil then return false end
-        end
-        return true
-    end
-    function R:remoteFireSight(state)
-        local rig=state.Rig
-        if not rig then return false,"busy" end
-        if not self:remoteFireCanAct(rig) then return false,"busy" end
-        if rig:GetAttribute("Reloading")==true then return false,"reloading" end
-        local module=self:module("Guns")
-        if type(module)~="table" or type(module.Reloading)~="function" or type(module.Dry)~="function" then
-            return false,"unsupported"
-        end
-        local okReload,reloading=pcall(module.Reloading)
-        if not okReload then return false,"unsupported" end
-        if reloading==true then return false,"reloading" end
-        local okDry,dry=pcall(module.Dry)
-        if not okDry then return false,"unsupported" end
-        if dry~=nil then return false,"dry" end
-        local presentation=self:module("GunPresentation")
-        if type(presentation)=="table" then
-            local direction=nil
-            local aim=self:module("AimProvider")
-            if type(aim)=="table" and type(aim.GetAimRay)=="function" then
-                local okRay,ray=pcall(aim.GetAimRay)
-                if okRay and type(ray)=="table" and C.vector(ray.Direction) then direction=ray.Direction end
-            end
-            if direction then
-                if rig:GetAttribute("Vehicle")~=nil and type(presentation.DriveByOpen)=="function" then
-                    local okOpen,open=pcall(presentation.DriveByOpen,rig,direction)
-                    if okOpen and open==false then return false,"blocked" end
-                end
-                if rig:GetAttribute("Pinning")~=nil and type(presentation.PinOpen)=="function" then
-                    local okOpen,open=pcall(presentation.PinOpen,rig,direction)
-                    if okOpen and open==false then return false,"blocked" end
-                end
-            end
-        end
-        return true
-    end
-    -- Mirrors Client/Guns FacingReady: the body reaches the aim point when the
-    -- root look is within 20 degrees or the wait has elapsed since the request.
-    function R:remoteFireFacing(state,target)
-        local rig=state.Rig
-        local now=os.clock()
-        local mark=self.remoteFacing
-        if not mark or mark.Target~=target or mark.Rig~=rig then
-            mark={Target=target,Rig=rig,At=now}
-            self.remoteFacing=mark
-        end
-        if rig:GetAttribute("Vehicle")~=nil or rig:GetAttribute("Pinning")~=nil or rig:GetAttribute("SpiderMoving")==true then return true end
-        for _,name in ipairs(REMOTE_FACING_HELD) do
-            if rig:GetAttribute(name)==true then return true end
-        end
-        if now-mark.At>=REMOTE_FACING_WAIT then return true end
-        local tests=self:remoteFireTests()
-        local root=rig:FindFirstChild("HumanoidRootPart")
-        if not (tests and type(tests.FacingAim)=="function" and root and C.vector(root.Position) and root.CFrame) then return true end
-        local ok,point=pcall(tests.FacingAim,state,true)
-        if not ok or not C.vector(point) then return true end
-        local delta=point-root.Position
-        local flat=Vector3.new(delta.X,0,delta.Z)
-        if flat.Magnitude<0.5 then return true end
-        local okLook,look=pcall(function() return root.CFrame.LookVector end)
-        if not okLook or not C.vector(look) then return true end
-        local flatLook=Vector3.new(look.X,0,look.Z)
-        if flatLook.Magnitude<1e-3 then return true end
-        return flatLook.Unit:Dot(flat.Unit)>=math.cos(REMOTE_FACING_REACH)
-    end
-    function R:remoteFireShot(target,gun,force)
-        if not (force or self.settings.remoteFire) or self:blocked() then return "disabled" end
-        local routine=self:remoteFireRoutine()
-        if not routine then return "unsupported" end
-        local state=self:gunState()
-        if not state or state.Rig~=self.Player.Character then return "wait" end
-        local active=state.Gun
-        if not remoteFireable(active) then return "ineligible" end
-        if self.realPrimary then return "input" end
-        local ready,why=self:remoteFireSight(state)
-        if not ready then
-            if why=="unsupported" then return "unsupported" end
-            self.status.RemoteFire=REMOTE_STATUS[why] or why
-            return why
-        end
-        if not self:remoteFireFacing(state,target) then
-            self.status.RemoteFire=REMOTE_STATUS.facing
-            return "facing"
-        end
-        local module=self:module("Guns")
-        local interval=1/active.FireRate
-        local now=os.clock()
-        local at=self.remoteFireAt
-        if self.remoteFireGun~=active or at==nil then
-            self.remoteFireGun=active
-            at=now
-        end
-        at=math.max(at,now-interval)
-        local shots=0
-        local failure=nil
-        while at<=now and shots<4 do
-            local ok,err=pcall(routine,state)
-            if not ok then failure=err;break end
-            at=at+interval
-            shots+=1
-            local okDry,dry=pcall(module.Dry)
-            if not okDry or dry~=nil then break end
-            local okReload,reloading=pcall(module.Reloading)
-            if not okReload or reloading==true then break end
-        end
-        self.remoteFireAt=at
-        if failure then
-            self.status.RemoteFire=nil
-            self:issue("remoteFire",failure)
-            return "error"
-        end
-        if shots>0 then
-            self.remoteShots=(self.remoteShots or 0)+shots
-            self.remoteShotAt=now
-            self.status.RemoteFire=string.format("远程开火生效 · 已发 %d 发",self.remoteShots)
-            return "fired"
-        end
-        return "cadence"
-    end
-    -- Observe the native primary input so a physically held trigger keeps the
-    -- native step in charge (no double shots above the gun's FireRate).
-    function R:watchPrimaryInput()
-        if self.primaryWatch then return true end
-        local action=self:module("Action")
-        local signal=type(action)=="table" and rawget(action,"PrimaryInput") or nil
-        if not (type(signal)=="table" and type(signal.Connect)=="function") then return false end
-        local ok,connection=pcall(signal.Connect,signal,function(down,meta)
-            local synthetic=type(meta)=="table" and meta.Source=="Synthetic"
-                and type(meta.SourceId)=="string" and meta.SourceId:sub(1,11)=="Place832Obs"
-            if not synthetic then self.realPrimary=down==true end
-        end)
-        if not ok or not connection then return false end
-        self.primaryWatch=connection
-        return true
-    end
-    function R:unwatchPrimaryInput()
-        local connection=self.primaryWatch
-        self.primaryWatch=nil
-        self.realPrimary=nil
-        if connection and type(connection.Disconnect)=="function" then pcall(connection.Disconnect,connection) end
-    end
-    R:every("combat/remoteFire",0.25,function()
-        if R.settings.remoteFire and not R:blocked() then
-            R:watchPrimaryInput()
-            if R.status.RemoteFire==nil then
-                R.status.RemoteFire=R:remoteFireRoutine() and "远程开火就绪" or "等待客户端开火模块"
-            end
-            return
-        end
-        R:unwatchPrimaryInput()
-        R.remoteFacing=nil
-        if not R.settings.remoteFire then
-            R.status.RemoteFire=nil
-            R.remoteFireAt=nil
-            R.remoteFireGun=nil
-            R.remoteFireCache=nil
-            R.remoteShots=nil
-        end
-    end,{"remoteFire"})
-
     -- Bullet ray ("子弹射线"): hook Bullets.Fire to capture each bullet's start
     -- (origin) and wrap its OnHit callback to capture the end (hit time on the
     -- same Ballistics path, or the Result.Position hit point); bullets that fly
@@ -8471,9 +8214,8 @@ return function(R)
         return self.ledger:restore("silentBullet")
     end
 
-    -- Ragebot firing policy. By default it drives the native primary-input
-    -- trigger (same as auto-combat) on the FireRate cadence for Semi guns; when
-    -- ragebotRemote is enabled it asks remoteFireShot to call FireOne directly.
+    -- Ragebot firing policy: drive the native primary-input trigger on the
+    -- FireRate cadence for Semi guns (same as auto-combat).
     function R:ragebotShouldFire(target)
         if not self.settings.ragebot or not target or self:blocked() then return false end
         if not target.Model or not target.Model.Parent or not target.Humanoid or target.Humanoid.Health<=0 then return false end
@@ -8491,8 +8233,7 @@ return function(R)
         local target=R.ragebotTarget
         if target and target.Model then
             local name=target.Model.Name
-            local mode=R.settings.ragebotRemote and "直调开火" or "原生扳机"
-            R.status.Ragebot=string.format("%s · %.0f 格（%s·%s）",tostring(name),tonumber(target.Distance) or 0,mode,tostring(R.settings.silentMode or "改准星"))
+            R.status.Ragebot=string.format("%s · %.0f 格（%s）",tostring(name),tonumber(target.Distance) or 0,tostring(R.settings.silentMode or "改准星"))
         elseif not R:gunDefinition() then
             R.status.Ragebot="未持枪 · 锁点待命中目标"
         else
@@ -9749,7 +9490,6 @@ return function(R,labels)
             local rate=R.Core.finite(gun.FireRate) and gun.FireRate or 0
             local text=string.format("%s · %s\n射速 %.2f 发/秒",tostring(gun.Item or "枪械"),tostring(gun.Mode or "未知模式"),rate)
             if status.BulletTeleport then text..="\n子弹传送："..tostring(status.BulletTeleport) end
-            if status.RemoteFire then text..="\n远程开火："..tostring(status.RemoteFire) end
             if status.BulletRay then text..="\n子弹射线："..tostring(status.BulletRay) end
             if status.Ragebot then text..="\nRagebot："..tostring(status.Ragebot) end
             return text
@@ -11963,7 +11703,6 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"aim","自瞄")
     toggle(left,"silent","静默瞄准")
     dropdown(left,"silentMode","静默原理",{"改准星","改子弹"})
-    left:AddLabel("改准星：改写 AimProvider 取点方向，让准星指向目标（视角不变，默认）。改子弹：不改准星取点，直接改写发出的 Fire 包与本地弹道的飞行方向，让子弹从真实枪口飞到目标终点。",true)
     toggle(left,"aimHeld","自瞄按住右键生效")
     dropdown(left,"aimPart","目标部位",{"头部","躯干"})
     slider(left,"fov","FOV 像素半径",30,600)
@@ -11971,14 +11710,8 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"smooth","自瞄跟随速度",1,35)
     toggle(left,"prediction","移动与弹道下坠预判")
     toggle(left,"bulletTeleport","子弹传送（开火起点写到目标前）")
-    left:AddLabel("预判按每把枪的弹速 / 重力 / 射程求解拦截点，发射器按游戏投掷物飞行模型计算；空中目标计入重力。",true)
-    left:AddLabel("子弹传送把 Fire 包与本地子弹的开火起点移到瞄准目标前约 1.5 格，直线逼近时直接命中；服务端仍会校验视线，墙后 / 无视线时不改写。",true)
-    toggle(left,"remoteFire","Remote fire（直调原生开火例程）")
-    left:AddLabel("Remote fire 直接调用游戏原生开火例程发送开火包并生成本地子弹 / Hit 声明，不再合成鼠标输入；仍按枪械射速节流，并遵守可行动 / 换弹 / 空弹 / 转向就绪等原生门控；按住真实开火键时让回原生输入。",true)
     toggle(left,"bulletRay","子弹射线（3D 炫彩渐变）")
-    left:AddLabel("子弹射线挂钩原生 Bullets.Fire 取起点，包裹 OnHit 取终点（命中时间对应的弹道位置或命中点；未命中时用射程终点），从起点到终点画一条关闭碰撞（CanCollide / CanQuery / CanTouch 全关）的 3D 光束，颜色为随时间流动的彩虹渐变。",true)
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
-    left:AddLabel("仅当弹道可穿透墙体并到达目标时生效；需持枪，可与静默瞄准 / 自瞄 / 自动扳机叠加；穿透参数取自当前武器。",true)
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
     toggle(right,"autoCombat","自动索敌 / 跟随 / 开火")
     toggle(right,"trigger","准星触发扳机")
@@ -11993,7 +11726,7 @@ return function(R, MakeLibrary, InstallStatus)
     right:AddLabel("显示对象范围由视觉页的玩家 / NPC 选项控制；自动刷 NPC 只选择 NPC。",true)
     right:AddLabel("投掷按前进速度与重力估算落点；无限弹药为服务端判定留余地。",true)
     left=tabs["瞄准"]:AddLeftGroupbox("7 · Ragebot（静默锁点）")
-    toggle(left,"ragebot","启用 Ragebot（默认开启远程直调开火）")
+    toggle(left,"ragebot","启用 Ragebot")
     toggle(left,"ragebotPlayers","锁定玩家")
     toggle(left,"ragebotNPCs","锁定 NPC")
     slider(left,"ragebotRange","Ragebot 锁定距离",50,2000)
@@ -12001,9 +11734,6 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"ragebotVisibleFirst","优先攻击无遮挡目标")
     toggle(left,"ragebotLaunchers","允许发射器自动开火")
     toggle(left,"ragebotStream","允许喷火器持续开火")
-    toggle(left,"ragebotRemote","使用 Remote fire 直调原生开火（关则用原生扳机）")
-    left:AddLabel("原理：Ragebot 在 360° 范围内按距离选择目标，通过静默瞄准同一套 AimProvider 钩子（GetAimRay / GetAimPoint / GetAimCFrame）把弹道的瞄准点、起点方向与预判锁到目标部位上，不改变视角；再自动触发开火（默认直调原生 FireOne，也可切回原生 PrimaryInput 扳机），子弹照常走 ShotAim → 弹道模拟 → Hit 声明。",true)
-    left:AddLabel("提示：服务器仍会校验 Fire 包起点、视线与命中合理性；隔墙或超过射程的目标无法仅靠静默锁点稳定命中。默认只锁玩家，避免误伤普通任务目标。",true)
     left=tabs["枪械"]:AddLeftGroupbox("4 · 枪械强化")
     toggle(left,"weaponMods","启用枪械参数")
     toggle(left,"fullAuto","全枪自动")
@@ -12297,11 +12027,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.13.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.14.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRemote=true,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -12529,7 +12259,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
     R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel","powerPanel","powerHud","teleportPreview"}
@@ -12538,7 +12268,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         for _,name in ipairs(keys) do self.settings[name]=false end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","unwatchPrimaryInput","stopBulletRay","restoreHeart","restoreSuperSpeed","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopPowerPanel"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreHeart","restoreSuperSpeed","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopPowerPanel"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
@@ -12548,7 +12278,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
-        self.status.RemoteFire=nil;self.remoteFacing=nil;self.status.BulletRay=nil;self.ragebotTarget=nil;self.status.Ragebot=nil
+        self.status.BulletRay=nil;self.ragebotTarget=nil;self.status.Ragebot=nil
     end
     function R:Unload()
         if self.unloading then return end
@@ -12557,7 +12287,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.running=false
         if self.clearPowerPanelForUnload then pcall(self.clearPowerPanelForUnload,self) end
         for _,connection in ipairs(self.connections) do pcall(function()connection:Disconnect()end) end
-        self.cleanupIncomplete=self.staminaHook~=nil or self.primaryWatch~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
+        self.cleanupIncomplete=self.staminaHook~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
         for group in pairs(self.ledger.Groups) do if not self.ledger:restore(group) then self.cleanupIncomplete=true;self:issue(group,"卸载恢复失败") end end
         if self.clearDrawings then self:clearDrawings() end
         for thread in pairs(self.nativeTasks) do
