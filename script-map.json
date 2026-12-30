@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "repo": "Klua-svgrob/kupsdqwdnonono",
+  "branch": "main",
+  "rules": {
+    "new_script": "random 8 lowercase letters + .luau",
+    "update": "reuse the original first-uploaded .luau filename"
+  },
+  "entries": [
+    {
+      "id": "83200528182906",
+      "title": "Place 83200528182906 Obs",
+      "file": "dszjrrli.luau",
+      "local_path": "D:\\.AI\\roblox\\hack2\\place-83200528182906-obs.lua",
+      "first_commit": "b4189774",
+      "version": "1.15.0",
+      "updated_at": "2026-12-30T18:06:15.230233+00:00"
+    },
+    {
+      "id": "A1/1.lua",
+      "title": "A1/1.lua (拆除部门 / XGS Neverlose)",
+      "file": "bjhadqwz.luau",
+      "local_path": "D:\\.AI\\roblox\\hack2\\A1\\1.lua",
+      "first_commit": "39c3cfc3",
+      "updated_at": "2026-12-29T10:58:40Z"
+    },
+    {
+      "id": "potassium-capability-test",
+      "title": "Potassium capability/thread test script",
+      "file": "fntaksdv.luau",
+      "local_path": null,
+      "first_commit": "3eb2f367",
+      "updated_at": "2026-12-30T12:21:42Z"
+    }
+  ]
+}
