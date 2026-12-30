@@ -34,8 +34,10 @@ local function typeName(v)
 end
 
 local function envTable(): {[any]: any}
-    local env: any = getrenv and getrenv() or _G
+    local env = _ENV :: any
     if type(env) == "table" then return env end
+    local ok, fallback = pcall(function() return (getfenv and getfenv(0)) or _G end)
+    if ok and type(fallback) == "table" then return fallback end
     return {}
 end
 
