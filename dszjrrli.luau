@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.11.0 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.12.0 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -7684,26 +7684,36 @@ return function(R)
     -- its Ballistics path on Heartbeat. Setting the built-in `Carry` fast-forward
     -- resolves the remaining path in the next step (used when no teleport origin
     -- was written for a shot, e.g. the origin hook was unavailable).
-    local function bulletList(bullets)
-        if type(debug.getupvalues)~="function" or type(bullets)~="table" or type(bullets.Fire)~="function" then return nil end
-        local ok,values=pcall(debug.getupvalues,bullets.Fire)
+    local function bulletScan(fn)
+        if type(debug.getupvalues)~="function" or type(fn)~="function" then return nil end
+        local ok,values=pcall(debug.getupvalues,fn)
         if not ok or type(values)~="table" then return nil end
         local cached=R.teleportList
-        if cached and cached.Function==bullets.Fire then
+        if cached and cached.Function==fn then
             for _,value in pairs(values) do
                 if value==cached.List then return cached.List end
             end
-            R.teleportList=nil
         end
         for _,value in pairs(values) do
             if type(value)=="table" and #value>0 then
                 local record=value[1]
                 if type(record)=="table" and type(record.Path)=="table" and C.vector(record.Path.Origin)
                     and C.finite(record.Duration) and C.finite(record.Time) then
-                    R.teleportList={Function=bullets.Fire,List=value}
+                    R.teleportList={Function=fn,List=value}
                     return value
                 end
             end
+        end
+        return nil
+    end
+    local function bulletList(bullets)
+        if type(bullets)~="table" or type(bullets.Fire)~="function" then return nil end
+        local list=bulletScan(bullets.Fire)
+        if list then return list end
+        -- The bullet ray hook wraps Bullets.Fire; scan the native closure again.
+        if type(R.rayNativeFire)=="function" and R.rayNativeFire~=bullets.Fire then
+            list=bulletScan(R.rayNativeFire)
+            if list then return list end
         end
         return nil
     end
@@ -7979,6 +7989,282 @@ return function(R)
             R.remoteShots=nil
         end
     end,{"remoteFire"})
+
+    -- Bullet ray ("子弹射线"): hook Bullets.Fire to capture each bullet's start
+    -- (origin) and wrap its OnHit callback to capture the end (hit time on the
+    -- same Ballistics path, or the Result.Position hit point); bullets that fly
+    -- their full range end at the path position of Duration. A collision-free 3D
+    -- beam with a flowing rainbow gradient is drawn from start to end. The hook
+    -- lives in the ledger "ray" group; every rig part has CanCollide, CanQuery
+    -- and CanTouch disabled.
+    local RAY_LIFE=0.28
+    local RAY_MAX=24
+    local RAY_WIDTH=0.12
+    local RAY_STOPS=7
+    local function rayColor(h)
+        local x=(h%1)*6
+        local i=math.floor(x)%6
+        local f=x-math.floor(x)
+        local up,down=255*f,255*(1-f)
+        if i==0 then return Color3.fromRGB(255,up,0)
+        elseif i==1 then return Color3.fromRGB(down,255,0)
+        elseif i==2 then return Color3.fromRGB(0,255,up)
+        elseif i==3 then return Color3.fromRGB(0,down,255)
+        elseif i==4 then return Color3.fromRGB(up,0,255)
+        else return Color3.fromRGB(255,0,down) end
+    end
+    local function raySequence(phase)
+        local keys={}
+        for i=0,RAY_STOPS do
+            keys[#keys+1]=ColorSequenceKeypoint.new(i/RAY_STOPS,rayColor(phase+i/RAY_STOPS))
+        end
+        return ColorSequence.new(keys)
+    end
+    function R:rayPoint(record,t)
+        if type(record)~="table" or not C.finite(t) or t<0 then return nil end
+        if not C.vector(record.Origin) or not C.vector(record.Velocity) then return nil end
+        local gravity=C.finite(record.Gravity) and record.Gravity or 0
+        return record.Origin+record.Velocity*t-Vector3.new(0,gravity*t*t*0.5,0)
+    end
+    function R:rayBegin(projectile,origin,direction)
+        if type(projectile)~="table" then return nil end
+        if not (C.finite(projectile.Speed) and projectile.Speed>0) then return nil end
+        if not (C.vector(origin) and C.vector(direction)) then return nil end
+        local magnitude=direction.Magnitude
+        if not C.finite(magnitude) or magnitude<0.001 then return nil end
+        local now=os.clock()
+        local speed=projectile.Speed
+        local duration=nil
+        if C.finite(projectile.Range) and projectile.Range>0 then duration=projectile.Range/speed end
+        local record={Origin=origin,Velocity=direction*speed,Gravity=projectile.Gravity,Speed=speed,Duration=duration,At=now,Done=false,
+            ExpireAt=duration and (now+duration+0.05) or (now+3)}
+        local list=self.rayPending
+        if not list then list={};self.rayPending=list end
+        list[#list+1]=record
+        return record
+    end
+    function R:rayEnd(record,t,result)
+        if type(record)~="table" or record.Done then return end
+        record.Done=true
+        local finish=self:rayPoint(record,t)
+        if not finish and type(result)=="table" and C.vector(result.Position) then finish=result.Position end
+        if finish then self:rayDraw(record.Origin,finish) end
+    end
+    function R:rayFolder()
+        local camera=S.Workspace.CurrentCamera
+        if not camera then return nil end
+        local folder=self.rayFolderRef
+        if folder and folder.Parent==camera then return folder end
+        if folder then pcall(function() folder:Destroy() end) end
+        self.rayFolderRef=nil
+        self.rayRigs=nil
+        local ok,created=pcall(function()
+            local object=Instance.new("Folder")
+            object.Name="Tracers"
+            object.Archivable=false
+            object.Parent=camera
+            return object
+        end)
+        if not ok or not created then return nil end
+        self.rayFolderRef=created
+        return created
+    end
+    function R:rayMake(folder)
+        local ok,rig=pcall(function()
+            local part=Instance.new("Part")
+            part.Name="Ray"
+            part.Anchored=true
+            part.CanCollide=false
+            part.CanQuery=false
+            part.CanTouch=false
+            part.CastShadow=false
+            part.Massless=true
+            part.Transparency=1
+            part.Size=Vector3.new(0.05,0.05,0.05)
+            part.CFrame=CFrame.new(0,0,0)
+            part.Archivable=false
+            part.Parent=folder
+            local from=Instance.new("Attachment")
+            from.Name="From"
+            from.Parent=part
+            local to=Instance.new("Attachment")
+            to.Name="To"
+            to.Position=Vector3.new(0,0,1)
+            to.Parent=part
+            local beam=Instance.new("Beam")
+            beam.Name="Ray"
+            beam.Attachment0=from
+            beam.Attachment1=to
+            beam.FaceCamera=true
+            beam.Segments=1
+            beam.Width0=RAY_WIDTH
+            beam.Width1=RAY_WIDTH
+            beam.LightEmission=1
+            beam.LightInfluence=0
+            beam.TextureSpeed=0
+            beam.TextureLength=1
+            beam.Enabled=false
+            beam.Parent=part
+            return {Part=part,From=from,To=to,Beam=beam,Folder=folder,Busy=false,Born=0,Until=0,Phase=0,Seed=0}
+        end)
+        if ok and rig then return rig end
+        self:issue("bulletRay","创建射线实例失败："..tostring(rig))
+        return nil
+    end
+    function R:rayAcquire()
+        local folder=self:rayFolder()
+        if not folder then return nil end
+        local pool=self.rayRigs
+        if not pool then pool={};self.rayRigs=pool end
+        local now=os.clock()
+        local oldest,oldestUntil=nil,math.huge
+        for _,rig in ipairs(pool) do
+            if rig.Folder==folder then
+                if not rig.Busy or now>=rig.Until then rig.Busy=false;return rig end
+                if rig.Until<oldestUntil then oldest,oldestUntil=rig,rig.Until end
+            end
+        end
+        if #pool<RAY_MAX then
+            local rig=self:rayMake(folder)
+            if rig then rig.Seed=#pool;pool[#pool+1]=rig;return rig end
+            return nil
+        end
+        return oldest
+    end
+    function R:rayDraw(origin,finish)
+        if not (C.vector(origin) and C.vector(finish)) then return false end
+        local delta=finish-origin
+        local length=delta.Magnitude
+        if not C.finite(length) or length<0.5 then return false end
+        local rig=self:rayAcquire()
+        if not rig then return false end
+        local now=os.clock()
+        rig.From.Position=origin
+        rig.To.Position=finish
+        rig.Busy=true
+        rig.Born=now
+        rig.Until=now+RAY_LIFE
+        rig.Phase=(now*0.6+rig.Seed*0.17)%1
+        if rig.Beam then
+            rig.Beam.Enabled=true
+            local ok,message=pcall(function()
+                rig.Beam.Color=raySequence(rig.Phase)
+                rig.Beam.Transparency=NumberSequence.new(0.05)
+            end)
+            if not ok then self:issue("bulletRay",message) end
+        end
+        self.rayDrawn=(self.rayDrawn or 0)+1
+        return true
+    end
+    function R:installRayHooks()
+        if self.ledger.Groups.ray then
+            assert(self.ledger:owned("ray"),"子弹射线接口所有权改变")
+            return true
+        end
+        local bullets=self:module("Bullets")
+        if not (type(bullets)=="table" and type(bullets.Fire)=="function") then return false end
+        local nativeFire=bullets.Fire
+        self.rayNativeFire=nativeFire
+        local ok,message=pcall(function()
+            R:patch("ray",bullets,"Fire",function(projectile,origin,direction,options,...)
+                local called,record=pcall(R.rayBegin,R,projectile,origin,direction)
+                if called and record then
+                    local nativeOnHit=type(options)=="table" and options.OnHit or nil
+                    local wrapped=type(options)=="table" and table.clone(options) or {}
+                    wrapped.OnHit=function(result,rig,t,...)
+                        local finished,problem=pcall(R.rayEnd,R,record,t,result)
+                        if not finished then R:issue("bulletRay",problem) end
+                        if type(nativeOnHit)=="function" then return nativeOnHit(result,rig,t,...) end
+                        return nil
+                    end
+                    return nativeFire(projectile,origin,direction,wrapped,...)
+                end
+                if not called then R:issue("bulletRay",record) end
+                return nativeFire(projectile,origin,direction,options,...)
+            end)
+        end)
+        if not ok then
+            self.rayNativeFire=nil
+            self.ledger:restore("ray")
+            self:issue("bulletRay",message)
+            return false
+        end
+        return true
+    end
+    function R:restoreRayHooks()
+        if not self.ledger.Groups.ray then return true end
+        return self.ledger:restore("ray")
+    end
+    function R:stopBulletRay()
+        self:restoreRayHooks()
+        self.rayNativeFire=nil
+        self.rayPending=nil
+        local pool=self.rayRigs
+        self.rayRigs=nil
+        if pool then
+            for _,rig in ipairs(pool) do
+                if rig.Beam then pcall(function() rig.Beam.Enabled=false end) end
+            end
+        end
+        local folder=self.rayFolderRef
+        self.rayFolderRef=nil
+        if folder then pcall(function() folder:Destroy() end) end
+        self.rayDrawn=nil
+    end
+    R:every("combat/bulletRay",0.03,function()
+        if not R.settings.bulletRay or R:blocked() then
+            R:stopBulletRay()
+            R.status.BulletRay=nil
+            return
+        end
+        local installed=R:installRayHooks()
+        local now=os.clock()
+        local pending=R.rayPending
+        if pending then
+            for i=#pending,1,-1 do
+                local record=pending[i]
+                if record.Done then
+                    table.remove(pending,i)
+                elseif now>=record.ExpireAt then
+                    record.Done=true
+                    local finish=record.Duration and R:rayPoint(record,record.Duration) or nil
+                    if finish then
+                        local ok,problem=pcall(R.rayDraw,R,record.Origin,finish)
+                        if not ok then R:issue("bulletRay",problem) end
+                    end
+                    table.remove(pending,i)
+                end
+            end
+        end
+        local active=0
+        local pool=R.rayRigs
+        if pool then
+            local phase=(now*0.7)%1
+            for _,rig in ipairs(pool) do
+                if rig.Busy then
+                    if now>=rig.Until then
+                        rig.Busy=false
+                        if rig.Beam then pcall(function() rig.Beam.Enabled=false end) end
+                    else
+                        active+=1
+                        local age=math.clamp((now-rig.Born)/(rig.Until-rig.Born),0,1)
+                        local ok,message=pcall(function()
+                            rig.Beam.Color=raySequence(phase+rig.Phase)
+                            rig.Beam.Transparency=NumberSequence.new(0.05+age*0.85)
+                        end)
+                        if not ok then R:issue("bulletRay",message) end
+                    end
+                end
+            end
+        end
+        if not installed then
+            R.status.BulletRay="等待子弹模块"
+        elseif R.rayDrawn then
+            R.status.BulletRay=string.format("已画 %d 条 · 活跃 %d",R.rayDrawn,active)
+        else
+            R.status.BulletRay="射线就绪"
+        end
+    end,{"bulletRay"})
 end
 
 end)()
@@ -9230,6 +9516,7 @@ return function(R,labels)
             local text=string.format("%s · %s\n射速 %.2f 发/秒",tostring(gun.Item or "枪械"),tostring(gun.Mode or "未知模式"),rate)
             if status.BulletTeleport then text..="\n子弹传送："..tostring(status.BulletTeleport) end
             if status.RemoteFire then text..="\n远程开火："..tostring(status.RemoteFire) end
+            if status.BulletRay then text..="\n子弹射线："..tostring(status.BulletRay) end
             return text
         end,"枪械状态不可用")
         frame.speed=read("speed",function()
@@ -11450,6 +11737,8 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("子弹传送把 Fire 包与本地子弹的开火起点移到瞄准目标前约 1.5 格，直线逼近时直接命中；服务端仍会校验视线，墙后 / 无视线时不改写。",true)
     toggle(left,"remoteFire","Remote fire（直调原生开火例程）")
     left:AddLabel("Remote fire 直接调用游戏原生开火例程发送开火包并生成本地子弹 / Hit 声明，不再合成鼠标输入；仍按枪械射速节流，并遵守可行动 / 换弹 / 空弹 / 转向就绪等原生门控；按住真实开火键时让回原生输入。",true)
+    toggle(left,"bulletRay","子弹射线（3D 炫彩渐变）")
+    left:AddLabel("子弹射线挂钩原生 Bullets.Fire 取起点，包裹 OnHit 取终点（命中时间对应的弹道位置或命中点；未命中时用射程终点），从起点到终点画一条关闭碰撞（CanCollide / CanQuery / CanTouch 全关）的 3D 光束，颜色为随时间流动的彩虹渐变。",true)
     toggle(left,"autoWall","Auto-Wall（自动穿墙锁定 / 开火）")
     left:AddLabel("仅当弹道可穿透墙体并到达目标时生效；需持枪，可与静默瞄准 / 自瞄 / 自动扳机叠加；穿透参数取自当前武器。",true)
     right=tabs["瞄准"]:AddRightGroupbox("3 · 自动战斗")
@@ -11758,11 +12047,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.11.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.12.0",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
-            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,showFov=true,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
+            teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,remoteFire=false,bulletRay=false,showFov=true,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
@@ -11945,7 +12234,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if ok and core then return core end
         return self.Player:FindFirstChildOfClass("PlayerGui")
     end
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","remoteFire","bulletRay","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","ssMotion","ssShift","ssHandling","heartLock",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel","powerPanel","powerHud","teleportPreview"}
@@ -11954,17 +12243,17 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         for _,name in ipairs(keys) do self.settings[name]=false end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","unwatchPrimaryInput","restoreHeart","restoreSuperSpeed","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopPowerPanel"}) do
+        for _,method in ipairs({"releaseInputs","unwatchPrimaryInput","stopBulletRay","restoreHeart","restoreSuperSpeed","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopPowerPanel"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","ray"}) do self.ledger:restore(group) end
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
         self.automationStatus="已停止"
-        self.status.RemoteFire=nil;self.remoteFacing=nil
+        self.status.RemoteFire=nil;self.remoteFacing=nil;self.status.BulletRay=nil
     end
     function R:Unload()
         if self.unloading then return end
@@ -11973,7 +12262,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self.running=false
         if self.clearPowerPanelForUnload then pcall(self.clearPowerPanelForUnload,self) end
         for _,connection in ipairs(self.connections) do pcall(function()connection:Disconnect()end) end
-        self.cleanupIncomplete=self.staminaHook~=nil or self.primaryWatch~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
+        self.cleanupIncomplete=self.staminaHook~=nil or self.primaryWatch~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.superSpeedHook~=nil or self.heartHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
         for group in pairs(self.ledger.Groups) do if not self.ledger:restore(group) then self.cleanupIncomplete=true;self:issue(group,"卸载恢复失败") end end
         if self.clearDrawings then self:clearDrawings() end
         for thread in pairs(self.nativeTasks) do
