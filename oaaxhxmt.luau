@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.3-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.4-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -6943,125 +6943,6 @@ function Core.weapon(base, settings)
     end
     return result
 end
-function Core.fists(base, scale)
-    assert(type(base)=="table" and base.Item=="Fists","拳头定义布局不匹配")
-    assert(Core.finite(scale) and scale>=1 and scale<=4,"拳头范围倍率必须为 1–4")
-    if scale==1 then return base end
-    local function spec(source)
-        assert(type(source)=="table" and not source.Circle and not source.Slash,"拳头动作布局不匹配")
-        local box=source.Hitbox
-        assert(type(box)=="table" and Core.vector(box.Size) and typeof(box.Offset)=="CFrame","拳头命中框布局不匹配")
-        assert(box.Size.X>0 and box.Size.Y>0 and box.Size.Z>0 and Core.vector(box.Offset.Position),"拳头命中框参数无效")
-        local copy,hitbox=table.clone(source),table.clone(box)
-        hitbox.Size=Vector3.new(box.Size.X*scale,box.Size.Y,box.Size.Z*scale)
-        hitbox.Offset=box.Offset+Vector3.new(0,0,box.Offset.Position.Z*(scale-1))
-        copy.Hitbox=table.freeze(hitbox)
-        return table.freeze(copy)
-    end
-    assert(type(base.Swings)=="table" and #base.Swings>0,"拳头连击布局不匹配")
-    local result,swings=table.clone(base),{}
-    for i,move in ipairs(base.Swings) do swings[i]=spec(move) end
-    result.Swings=table.freeze(swings)
-    result.Light=spec(base.Light)
-    result.Heavy=spec(base.Heavy)
-    result.Stomp=spec(base.Stomp)
-    return table.freeze(result)
-end
-function Core.fistTiming(base,options)
-    assert(type(base)=="table" and base.Item=="Fists" and type(base.Light)=="table" and type(base.Swings)=="table" and type(base.Heavy)=="table","拳速定义布局不匹配")
-    local interval,action,recovery=options.Interval,options.Action,options.Recovery
-    assert(Core.finite(interval) and interval>=1 and interval<=3,"连击间隔倍率必须为 1–3")
-    assert(Core.finite(action) and action>=1 and action<=3,"拳头动作倍率必须为 1–3")
-    assert(Core.finite(recovery) and recovery>=0.25 and recovery<=1,"收招保留比例必须为 0.25–1")
-    if interval==1 and action==1 and recovery==1 then return base end
-    local function timing(source,field,scale)
-        local value=source[field]
-        assert(Core.finite(value) and value>=0,"拳速时间字段无效："..field)
-        return value*scale
-    end
-    local result,light,swings=table.clone(base),table.clone(base.Light),{}
-    local lastEnd=0
-    for i,source in ipairs(base.Swings) do
-        local copy=table.clone(source)
-        copy.HitTime=timing(source,"HitTime",1/action)
-        local window=timing(source,"HitWindow",1)
-        copy.Busy=action==1 and recovery==1 and timing(source,"Busy",1) or math.max(timing(source,"Busy",recovery/action),copy.HitTime+window)
-        copy.ClipSpeed=timing(source,"ClipSpeed",action)
-        for _,field in ipairs({"TrailFrom","TrailTo","WhooshAt"}) do if source[field]~=nil then copy[field]=timing(source,field,1/action) end end
-        if source.Last or i==#base.Swings then lastEnd=math.max(lastEnd,copy.HitTime+window) end
-        swings[i]=table.freeze(copy)
-    end
-    assert(#swings>0,"拳速连击为空")
-    light.Interval=timing(base.Light,"Interval",1/interval)
-    light.Active=timing(base.Light,"Active",recovery/action)
-    light.Rest=math.max(timing(base.Light,"Rest",recovery),lastEnd)
-    if base.Light.Whiff~=nil then light.Whiff=timing(base.Light,"Whiff",recovery) end
-    result.Light=table.freeze(light);result.Swings=table.freeze(swings)
-    if base.Whiff~=nil then result.Whiff=timing(base,"Whiff",recovery) end
-    if action~=1 or recovery~=1 then
-        local heavy=table.clone(base.Heavy)
-        heavy.HitTime=timing(base.Heavy,"HitTime",1/action)
-        heavy.Duration=math.max(timing(base.Heavy,"Duration",recovery/action),heavy.HitTime+timing(base.Heavy,"HitWindow",1))
-        heavy.ClipSpeed=(base.Heavy.ClipSpeed or 1)*action
-        for _,field in ipairs({"TrailFrom","TrailTo","WhooshAt"}) do if base.Heavy[field]~=nil then heavy[field]=timing(base.Heavy,field,1/action) end end
-        result.Heavy=table.freeze(heavy)
-    end
-    -- Keep native hit windows, cooldowns, damage, stamina, stun and stomp.
-    return table.freeze(result)
-end
-function Core.fistSettings(settings)
-    assert(Core.finite(settings.fistInterval) and settings.fistInterval>=1 and settings.fistInterval<=3,"连击间隔倍率必须为 1–3")
-    assert(Core.finite(settings.fistAction) and settings.fistAction>=1 and settings.fistAction<=3,"拳头动作倍率必须为 1–3")
-    assert(Core.finite(settings.fistRecovery) and settings.fistRecovery>=0.25 and settings.fistRecovery<=1,"收招保留比例必须为 0.25–1")
-end
-Core.meleeItems=table.freeze({BaseballBat=true,CandyCane=true,Baton=true,IceBrassKnuckles=true,SupeSlayer=true,Shield=true,Crowbar=true,Knife=true})
-function Core.melee(base,scale)
-    assert(type(base)=="table" and Core.meleeItems[base.Item] and base.Effects=="Melee","近战武器定义布局不匹配")
-    assert(Core.finite(scale) and scale>=1 and scale<=4,"近战武器范围倍率必须为 1–4")
-    local cuts={}
-    if scale==1 then return base,cuts end
-    local function box(source)
-        assert(type(source)=="table" and Core.vector(source.Size) and typeof(source.Offset)=="CFrame","近战命中框布局不匹配")
-        assert(source.Size.X>0 and source.Size.Y>0 and source.Size.Z>0 and Core.vector(source.Offset.Position),"近战命中框参数无效")
-        local copy=table.clone(source)
-        copy.Size=Vector3.new(source.Size.X*scale,source.Size.Y,source.Size.Z*scale)
-        local at=source.Offset.Position
-        copy.Offset=source.Offset+Vector3.new(at.X*(scale-1),0,at.Z*(scale-1))
-        if source.Radius~=nil then
-            assert(Core.finite(source.Radius) and source.Radius>0,"近战圆形范围参数无效")
-            copy.Radius=source.Radius*scale
-        end
-        table.freeze(copy)
-        if source.Cut then
-            assert(type(source.Cut)=="table" and source.Cut.Item==base.Item and Core.finite(source.Cut.Order),"刀刃轨迹索引布局不匹配")
-            local uncut=table.clone(copy);uncut.Cut=nil
-            cuts[copy]={Native=source,Uncut=table.freeze(uncut)}
-        end
-        return copy
-    end
-    local function spec(source)
-        assert(type(source)=="table","近战动作布局不匹配")
-        if not source.Hitbox and not source.Circle then
-            assert(source.Frost or source.Throw,"近战动作缺少已确认的命中布局")
-            return source
-        end
-        local copy=table.clone(source)
-        if source.Hitbox then copy.Hitbox=box(source.Hitbox) end
-        if source.Circle then copy.Circle=box(source.Circle) end
-        -- Slash/Frost/Wave/Throw and movement effects keep native parameters.
-        return table.freeze(copy)
-    end
-    local function definition(source,depth)
-        assert(depth<3 and type(source.Swings)=="table" and #source.Swings>0,"近战连击 / 技能布局不匹配")
-        local copy,swings=table.clone(source),{}
-        for i,move in ipairs(source.Swings) do swings[i]=spec(move) end
-        copy.Swings=table.freeze(swings);copy.Light=spec(source.Light);copy.Heavy=spec(source.Heavy)
-        if source.Skill then copy.Skill=definition(source.Skill,depth+1) end
-        if source.TapHeavy then copy.TapHeavy=definition(source.TapHeavy,depth+1) end
-        return table.freeze(copy)
-    end
-    return definition(base,0),cuts
-end
 function Core.profileKey(value)
     assert(type(value)=="string","配置名称必须为文本")
     local name=value:match("^%s*(.-)%s*$")
@@ -8520,197 +8401,6 @@ return function(R)
         local drop=gravity>0 and gravity*flight*flight*0.5 or 0
         return point+Vector3.new(0,drop,0)
     end
-    function R:restoreMelee()
-        local hook=self.meleeHook
-        if not hook then return true end
-        hook.Enabled=false
-        local failed={}
-        for i=#hook.References,1,-1 do
-            local reference=hook.References[i]
-            local ok=pcall(function()
-                if debug.getupvalues(reference.Function)[reference.Index]==reference.Value then
-                    debug.setupvalue(reference.Function,reference.Index,reference.Native)
-                    assert(debug.getupvalues(reference.Function)[reference.Index]==reference.Native,"近战引用恢复失败")
-                end
-            end)
-            if not ok then failed[#failed+1]=reference end
-        end
-        hook.References=failed
-        if #failed==0 then self.meleeHook=nil;return true end
-        self:issue("meleeRange","部分近战引用尚未恢复")
-        return false
-    end
-    function R:updateMelee()
-        local st=self.settings
-        C.fistSettings(st)
-        local fistEnabled=st.fistRange or st.fistSpeed
-        self.status.FistRange=fistEnabled and "等待装备拳头" or "已关闭"
-        self.status.MeleeRange=st.meleeRange and "等待装备近战武器" or "已关闭"
-        if not fistEnabled and not st.meleeRange then assert(self:restoreMelee(),"近战引用恢复失败");return end
-        assert(type(debug.getupvalues)=="function" and type(debug.setupvalue)=="function","近战适配需要 debug.getupvalues / debug.setupvalue")
-        local inventory=self:need("Inventory",{"GetEquippedItem"})
-        local character=self:body()
-        local item=inventory.GetEquippedItem()
-        if not character or item=="Fists" and not fistEnabled or item~="Fists" and not st.meleeRange then
-            assert(self:restoreMelee(),"近战引用恢复失败");return
-        end
-        local client=self:need("MeleeClient",{"Init"})
-        local native=self:need("MeleeRules",{"Get","For","Swing","Reaches","Clear"})
-        local normal=native.Get(item)
-        if not normal then assert(self:restoreMelee(),"近战引用恢复失败");return end
-        local flag=item=="Fists" and "fistRange" or "meleeRange"
-        local scale=item=="Fists" and (st.fistRange and st.fistScale or 1) or st.meleeScale
-        local timing=item=="Fists" and st.fistSpeed and {Interval=st.fistInterval,Action=st.fistAction,Recovery=st.fistRecovery} or nil
-        local status=item=="Fists" and "FistRange" or "MeleeRange"
-        local brawl=item=="Fists" and native.Brawl or nil
-        local npc=item=="SupeSlayer" and self:need("NPCCombat",{"OnSwing"}) or nil
-        local punch=timing and self:need("SuperPunchRules",{"Heavy"}) or nil
-        assert(type(normal)=="table" and (item~="Fists" or type(brawl)=="table"),"普通 / Brawl 近战定义不可用")
-        local function copies()
-            if item=="Fists" then
-                local transformed,heavyBases={},{}
-                for _,source in ipairs({normal,brawl}) do
-                    local ranged=C.fists(source,scale)
-                    local copy=timing and C.fistTiming(ranged,timing) or ranged
-                    transformed[source]=copy
-                    if timing then heavyBases[copy.Heavy]={Native=ranged.Heavy,Action=timing.Action} end
-                end
-                return transformed,{},nil,heavyBases
-            end
-            local copy,cuts=C.melee(normal,scale)
-            local sweep
-            if next(cuts) then
-                local deps={BladeSweep=self:need("BladeSweep",{"Path","Span","Planted"}),Body=self:need("Body",{"Part"}),
-                    HitBody=self:need("HitBody",{"Standard","Boxes","Ray"}),CustomAnimation=self:need("CustomAnimation",{"PosedCFrame"}),Constants=self:need("LimbConstants")}
-                sweep=self.MakeMeleeSweep(deps,scale)
-            end
-            return {[normal]=copy},cuts,sweep
-        end
-        local hook=self.meleeHook
-        if hook and (hook.Item~=item or hook.Punch~=punch) then assert(self:restoreMelee(),"切换拳速 / 武器时近战引用恢复失败");hook=nil end
-        local function describe()
-            local text=string.format("%s · 水平范围 %.1f 倍",item,scale)
-            if timing then text..=string.format("\n间隔加速 %.1f · 动作 %.1f · 收招保留 %.2f",timing.Interval,timing.Action,timing.Recovery) end
-            self.status[status]=text
-        end
-        if hook then
-            assert(hook.Enabled,"旧近战引用未恢复，不能重新接入")
-            assert(hook.Native==native and hook.Client==client and hook.NPC==npc and hook.Normal==normal and hook.Brawl==brawl,"近战模块或定义已改变，已暂停范围修改")
-            for _,reference in ipairs(hook.References) do
-                assert(debug.getupvalues(reference.Function)[reference.Index]==reference.Value,"近战接口已被其他代码接管")
-            end
-            local prior=hook.Timing
-            local timingChanged=(prior==nil)~=(timing==nil) or timing and (not prior or prior.Interval~=timing.Interval or prior.Action~=timing.Action or prior.Recovery~=timing.Recovery)
-            if hook.Scale~=scale or timingChanged then
-                hook.Copies,hook.Cuts,hook.Sweep,hook.HeavyBases=copies();hook.Scale=scale;hook.Timing=timing
-            end
-            describe()
-            return
-        end
-        local transformed,cuts,sweep,heavyBases=copies()
-        hook={Native=native,Client=client,NPC=npc,Normal=normal,Brawl=brawl,Proxy=table.clone(native),References={},Enabled=true,Scale=scale,Item=item,Flag=flag,
-            Copies=transformed,Cuts=cuts,Sweep=sweep,Timing=timing,Punch=punch,HeavyBases=heavyBases}
-        local function active()
-            local selected=item=="Fists" and (self.settings.fistRange or self.settings.fistSpeed) or item~="Fists" and self.settings.meleeRange
-            return hook.Enabled and self.running and selected and not self:blocked() and self:body()~=nil and inventory.GetEquippedItem()==item
-        end
-        local function fail(message)
-            hook.Enabled=false
-            if item=="Fists" then self:off("fistRange",message);self:off("fistSpeed",message,true)
-            else self:off(flag,message) end
-        end
-        hook.Proxy.For=function(actor,definition)
-            local effective=native.For(actor,definition)
-            if not active() or actor~=self.Player.Character then return effective end
-            if definition~=native.Get(item) or not effective or effective.Item~=item then return effective end
-            local copy=hook.Copies[effective]
-            if not copy then
-                fail("近战定义在运行期间改变，已暂停适配")
-                return effective
-            end
-            return copy
-        end
-        hook.Proxy.Reaches=function(origin,target,box,model,velocity)
-            local record=hook.Cuts[box]
-            if not record then return native.Reaches(origin,target,box,model,velocity) end
-            if not active() then return native.Reaches(origin,target,record.Native,model,velocity) end
-            local result=table.pack(pcall(function()
-                if not native.Reaches(origin,target,record.Uncut,model,velocity) then return false,nil end
-                local hit=hook.Sweep(box.Cut,origin,target,model,velocity)
-                if not hit or not native.Clear(origin,hit.Point) then return false,nil end
-                local contact=table.clone(hit)
-                contact.Point=target:PointToObjectSpace(hit.Point)
-                contact.Way=target:VectorToObjectSpace(hit.Way)
-                return true,contact
-            end))
-            if not result[1] then
-                fail("近战刀轨计算失败，已回落原生："..tostring(result[2]))
-                return native.Reaches(origin,target,record.Native,model,velocity)
-            end
-            return table.unpack(result,2,result.n)
-        end
-        if punch then
-            hook.PunchProxy=table.clone(punch)
-            hook.PunchProxy.Heavy=function(source,style)
-                local record=hook.HeavyBases[source]
-                if not record then return punch.Heavy(source,style) end
-                if not active() or not self.settings.fistSpeed then return punch.Heavy(record.Native,style) end
-                local result=punch.Heavy(source,style)
-                -- Native SuperPunch.Heavy replaces ClipSpeed with HeavyPace.
-                -- Keep its style damage/cooldown behavior, then synchronize
-                -- animation pace with the already adjusted contact timings.
-                local copy=table.clone(result)
-                copy.ClipSpeed=(result.ClipSpeed or 1)*record.Action
-                return table.freeze(copy)
-            end
-        end
-        local replacements={[native]=hook.Proxy}
-        if punch then replacements[punch]=hook.PunchProxy end
-        local punchReferences,nativeReferences=0,0
-        -- Follow only this client module's function upvalues. Do not rewrite
-        -- the frozen shared module or references in unrelated consumers.
-        local functions,seen={},{}
-        for _,value in pairs(client) do if type(value)=="function" then functions[#functions+1]=value end end
-        if npc then for _,value in pairs(npc) do if type(value)=="function" then functions[#functions+1]=value end end end
-        local head,visited=1,0
-        while head<=#functions do
-            local fn=functions[head];head+=1
-            if not seen[fn] then
-                visited+=1;assert(visited<=360,"近战函数布局超出已支持的扫描范围")
-                seen[fn]=true
-                local ok,values=pcall(debug.getupvalues,fn)
-                if ok and type(values)=="table" then
-                    for index,value in pairs(values) do
-                        if replacements[value] then
-                            assert(type(index)=="number","执行器上值索引格式不匹配")
-                            hook.References[#hook.References+1]={Function=fn,Index=index,Native=value,Value=replacements[value]}
-                            if value==punch then punchReferences+=1 end
-                            if value==native then nativeReferences+=1 end
-                        elseif type(value)=="function" and not seen[value] then functions[#functions+1]=value end
-                    end
-                end
-            end
-        end
-        assert(nativeReferences>0,"Client/Melee 的近战选择引用布局不匹配")
-        if punch then assert(punchReferences>0,"Client/Melee 缺少已确认的 SuperPunch 引用，无法同步重拳动作") end
-        self.meleeHook=hook
-        local ok,message=pcall(function()
-            for _,reference in ipairs(hook.References) do
-                local value=debug.getupvalues(reference.Function)[reference.Index]
-                assert(value==reference.Native or value==reference.Value,"近战引用在接入期间改变")
-                debug.setupvalue(reference.Function,reference.Index,reference.Value)
-                assert(debug.getupvalues(reference.Function)[reference.Index]==reference.Value,"近战引用写入失败")
-            end
-        end)
-        if not ok then self:restoreMelee();error(message,0) end
-        describe()
-    end
-    local priorSetting=R.onSetting
-    R.onSetting=function(self,name,value)
-        if priorSetting then priorSetting(self,name,value) end
-        if name=="fistRange" or name=="fistScale" or name=="fistSpeed" or name=="fistInterval" or name=="fistAction" or name=="fistRecovery" or name=="meleeRange" or name=="meleeScale" then self:updateMelee() end
-    end
-    R:every("combat/melee",0.2,function() R:updateMelee() end,{"fistRange","fistSpeed","meleeRange"})
     local inputState={}
     function R:input(name,down)
         if inputState[name]==down or not down and not inputState[name] then return end
@@ -10759,6 +10449,99 @@ return function(R)
         self.animationOwnedManager=owned
         return owned,character
     end
+    local function collectAnimationTracks(track,companion,companions)
+        local list,seen={},{}
+        local function add(value)
+            if value and not seen[value] then seen[value]=true;list[#list+1]=value end
+        end
+        add(track)
+        if type(companion)=="table" then
+            for _,value in ipairs(companion) do add(value) end
+        elseif companion~=track then add(companion) end
+        if type(companions)=="table" then for _,value in ipairs(companions) do add(value) end end
+        return list
+    end
+    local function animationTrackPlaying(track)
+        if not track then return false end
+        local ok,playing=pcall(function() return track.IsPlaying end)
+        return not ok or playing~=false
+    end
+    local function stopAnimationRecords(self,fade)
+        local records=self.animationTracks or {}
+        self.animationTracks={}
+        for _,record in ipairs(records) do
+            local manager=record.Manager
+            if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
+        end
+    end
+    function R:animationTrackSpeed()
+        if self.settings.fixedAnimation or self.settings.animationPause then return 0 end
+        return math.clamp(tonumber(self.settings.animationSpeed) or 1,0.1,5)
+    end
+    function R:animationFadeValue()
+        return math.clamp(tonumber(self.settings.animationFade) or 0.1,0,1)
+    end
+    function R:refreshAnimationStatus()
+        local records=self.animationTracks or {}
+        if #records==0 then
+            self.status.Animation=self.settings.animationPlay and "等待播放" or nil
+            return
+        end
+        local record=records[#records]
+        local prefix="播放中"
+        if self.settings.fixedAnimation then
+            prefix=string.format("固定动画 %d%%",math.floor(math.clamp(tonumber(self.settings.animationFixedTime) or 0,0,100)+0.5))
+        elseif self.settings.animationPause then prefix="已暂停" end
+        self.status.Animation=prefix.."："..tostring(record.Path)
+    end
+    function R:applyAnimationState()
+        local records=self.animationTracks or {}
+        local speed=self:animationTrackSpeed()
+        local fixed=self.settings.fixedAnimation==true
+        local percent=math.clamp(tonumber(self.settings.animationFixedTime) or 0,0,100)
+        for _,record in ipairs(records) do
+            for _,track in ipairs(record.Tracks or {record.Track}) do
+                pcall(function() track:AdjustSpeed(speed) end)
+                if fixed and animationTrackPlaying(track) then
+                    local ok,length=pcall(function() return tonumber(track.Length) or 0 end)
+                    length=ok and length or 0
+                    if length>0 then
+                        local position=math.clamp(length*percent/100,0,math.max(0,length-0.001))
+                        pcall(function() track.TimePosition=position end)
+                    end
+                end
+            end
+        end
+        self:refreshAnimationStatus()
+    end
+    function R:replayAnimation(record,fade)
+        local manager=record.Manager
+        if not manager or manager._Destroyed then return false end
+        local position=nil
+        pcall(function() position=tonumber(record.Track.TimePosition) end)
+        local loop=record.Looped==true
+        local opts={
+            FadeTime=math.clamp(fade,0,1),Weight=1,
+            Speed=math.clamp(tonumber(self.settings.animationSpeed) or 1,0.1,5),
+            Looped=loop,Priority=record.Priority or self.settings.animationPriority or "Action4",Reusable=loop,
+        }
+        if record.LocalOnly then opts.NoReplicate=true;opts.Origin="LocalVisual" end
+        pcall(manager.StopTrack,manager,record.Track,0)
+        local ok,track,companion,companions=pcall(manager.Play,manager,record.Path,opts)
+        if not ok or not track then
+            self.animationPlayPath=nil
+            return false
+        end
+        if position and position>0 then pcall(function() track.TimePosition=position end) end
+        local nextRecord={Manager=manager,Track=track,Tracks=collectAnimationTracks(track,companion,companions),Path=record.Path,At=record.At,
+            FadeTime=opts.FadeTime,Speed=opts.Speed,Looped=loop,Priority=opts.Priority,LocalOnly=record.LocalOnly}
+        local replaced=false
+        for i,value in ipairs(self.animationTracks or {}) do
+            if value==record then self.animationTracks[i]=nextRecord;replaced=true;break end
+        end
+        if not replaced then self.animationTracks=self.animationTracks or {};self.animationTracks[#self.animationTracks+1]=nextRecord end
+        return true
+    end
     function R:stopAnimation(path,fade)
         local records=self.animationTracks or {}
         local keep={}
@@ -10769,19 +10552,21 @@ return function(R)
             else keep[#keep+1]=record end
         end
         self.animationTracks=keep
+        if #keep==0 then self.status.Animation=self.settings.animationPlay and "等待播放" or nil end
     end
     function R:animationReset()
+        self.animationPlayPath=nil
         self.animationTracks={}
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
+        if self.settings.animationPlay or self.settings.animationPause then
+            self.settings.animationPlay=false;self.settings.animationPause=false
+            self.pendingControls=self.pendingControls or {};self.pendingControls.animationPlay=false;self.pendingControls.animationPause=false
+        end
         self.status.Animation=nil
     end
     function R:stopAllAnimations(fade)
-        local records=self.animationTracks or {}
-        self.animationTracks={}
-        for _,record in ipairs(records) do
-            local manager=record.Manager
-            if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
-        end
+        self.animationPlayPath=nil
+        stopAnimationRecords(self,fade)
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         self.status.Animation=nil
     end
@@ -10802,12 +10587,135 @@ return function(R)
         }
         if localOnly then opts.NoReplicate=true;opts.Origin="LocalVisual" end
         self:stopAnimation(path,0.05)
-        local ok,track=pcall(manager.Play,manager,path,opts)
+        local ok,track,companion,companions=pcall(manager.Play,manager,path,opts)
         if not ok or not track then error("动画播放失败："..path.."（"..tostring(track).."）") end
         self.animationTracks=self.animationTracks or {}
-        table.insert(self.animationTracks,{Manager=manager,Track=track,Path=path,At=os.clock()})
-        self.status.Animation="播放中："..path
+        table.insert(self.animationTracks,{Manager=manager,Track=track,Tracks=collectAnimationTracks(track,companion,companions),Path=path,At=os.clock(),
+            FadeTime=opts.FadeTime,Speed=opts.Speed,Looped=opts.Looped,Priority=opts.Priority,LocalOnly=localOnly==true})
+        self:applyAnimationState()
         return track
+    end
+    function R:syncAnimation()
+        if self.settings.animationPlay then
+            local desired=self.settings.animationName
+            if self.animationPlayPath~=desired then
+                stopAnimationRecords(self,0.05)
+                self.animationPlayPath=desired
+                self:playAnimation(desired)
+            end
+        elseif self.animationPlayPath~=nil then
+            local previous=self.animationPlayPath
+            self.animationPlayPath=nil
+            self:stopAnimation(previous,self:animationFadeValue())
+        end
+        local fade=self:animationFadeValue()
+        local active=table.clone(self.animationTracks or {})
+        for _,record in ipairs(active) do
+            if animationTrackPlaying(record.Track) and math.abs((tonumber(record.FadeTime) or -1)-fade)>1e-6 then
+                self:replayAnimation(record,fade)
+            end
+        end
+        self:applyAnimationState()
+    end
+    R:every("motion/animation",0.05,function()
+        local ok,message=pcall(R.syncAnimation,R)
+        if not ok then
+            pcall(R.stopAllAnimations,R,0.05)
+            R:off("animationPlay",message)
+            R:off("animationPause",message,true)
+        end
+    end,{"animationPlay","animationName","animationSpeed","animationFade","animationPause","fixedAnimation","animationFixedTime"})
+    local function flatYaw(look)
+        if not look then return nil end
+        local x,z=tonumber(look.X),tonumber(look.Z)
+        if not x or not z then return nil end
+        local length=math.sqrt(x*x+z*z)
+        if length<0.001 then return nil end
+        return math.atan2(-x,-z)
+    end
+    function R:stopOrientation()
+        local state=self.orientationState
+        if state then
+            local humanoid=state.Humanoid
+            if humanoid then pcall(function() humanoid.AutoRotate=state.AutoRotate end) end
+        end
+        self.orientationState=nil;self.orientationBaseYaw=nil;self.status.Orientation=nil
+        return true
+    end
+    function R:updateOrientation()
+        local st=self.settings
+        if not st.orientation then
+            if self.orientationState or self.orientationBaseYaw then self:stopOrientation() end
+            return
+        end
+        local character,humanoid,root=self:body()
+        local blocked=self:blocked()
+        if not character or not humanoid or not root or blocked or (humanoid.Health and humanoid.Health<=0) or root.Anchored or humanoid.SeatPart or humanoid.PlatformStand then
+            if self.orientationState or self.orientationBaseYaw then self:stopOrientation() end
+            return
+        end
+        local state=self.orientationState
+        if not state or state.Character~=character or state.Humanoid~=humanoid then
+            if state then self:stopOrientation() end
+            state={Character=character,Humanoid=humanoid,Root=root,AutoRotate=humanoid.AutoRotate}
+            self.orientationState=state;self.orientationBaseYaw=nil
+        end
+        if humanoid.AutoRotate~=false then pcall(function() humanoid.AutoRotate=false end) end
+        local angle=math.clamp(tonumber(st.orientationAngle) or 0,-180,180)
+        local baseYaw
+        if st.orientationMode=="自己生物(玩家/NPC)" then
+            if self.orientationBaseYaw==nil then
+                local yaw=flatYaw(root.CFrame and root.CFrame.LookVector)
+                self.orientationBaseYaw=yaw or 0
+            end
+            baseYaw=self.orientationBaseYaw
+        else
+            local camera=self.Services and self.Services.Workspace and self.Services.Workspace.CurrentCamera
+            local yaw=camera and flatYaw(camera.CFrame and camera.CFrame.LookVector)
+            if not yaw then yaw=flatYaw(root.CFrame and root.CFrame.LookVector) or 0 end
+            baseYaw=yaw
+        end
+        local target=baseYaw+math.rad(angle)
+        local ok,message=pcall(function() root.CFrame=CFrame.new(root.Position)*CFrame.Angles(0,target,0) end)
+        if not ok then error("朝向写入失败："..tostring(message),0) end
+        self.status.Orientation=string.format("%s · 角度 %d°",tostring(st.orientationMode),angle)
+    end
+    R:every("motion/orientation",0.016,function()
+        if R.settings.orientation then
+            local ok,message=pcall(R.updateOrientation,R)
+            if not ok then pcall(R.stopOrientation,R);R:off("orientation",message) end
+        elseif R.orientationState or R.orientationBaseYaw then
+            pcall(R.stopOrientation,R)
+        end
+    end,{"orientation","orientationMode"})
+    local priorSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorSetting then priorSetting(self,name,value) end
+        if name=="animationPlay" or name=="animationName" or name=="animationFade" then
+            if name=="animationName" and self.settings.animationPlay then self.animationPlayPath=nil end
+            if name=="animationPlay" and not value then
+                local previous=self.animationPlayPath or self.settings.animationName
+                self.animationPlayPath=nil
+                self:stopAnimation(previous,self:animationFadeValue())
+                return
+            end
+            self:syncAnimation()
+        elseif name=="animationPause" or name=="fixedAnimation" or name=="animationFixedTime" or name=="animationSpeed" then
+            self:applyAnimationState()
+        elseif name=="orientation" then
+            if value then
+                local ok,message=pcall(self.updateOrientation,self)
+                if not ok then self:stopOrientation();error(message,0) end
+            else
+                self:stopOrientation()
+            end
+        elseif name=="orientationMode" then
+            self.orientationBaseYaw=nil
+            if self.settings.orientation then
+                local ok,message=pcall(self.updateOrientation,self)
+                if not ok then self:stopOrientation();error(message,0) end
+            end
+        end
     end
 end
 
@@ -11259,6 +11167,61 @@ return function(R)
             end
         end
     end,{"farm","robbery","tasks","loot","pocket","manager"})
+    function R:updateQuickSwitch()
+        local groups=self.ledger.Groups.quickSwitch
+        if not self.settings.quickSwitch then
+            if groups then assert(self.ledger:restore("quickSwitch"),"快速切枪接口恢复失败") end
+            self.status.QuickSwitch="已关闭"
+            return
+        end
+        if groups then
+            assert(self.ledger:owned("quickSwitch"),"快速切枪接口已被其他代码修改，不能重新接入")
+            self.status.QuickSwitch="快速切枪：开启"
+            return
+        end
+        local inventory=self:need("Inventory",{"GetEquippedItem","ToggleEquip"})
+        local original=inventory.ToggleEquip
+        self:patch("quickSwitch",inventory,"ToggleEquip",function(slot,...)
+            if self.settings.quickSwitch and self.running then
+                local target=type(slot)=="number" and inventory.Slots and inventory.Slots[slot]
+                if type(target)=="string" and target~="" and target~=inventory.GetEquippedItem() then
+                    local gunsmith=self:module("Gunsmith")
+                    local isGun=true
+                    if gunsmith and type(gunsmith.For)=="function" then
+                        local ok,definition=pcall(gunsmith.For,self.Player,target)
+                        isGun=ok and definition~=nil
+                    end
+                    if isGun then
+                        local presentation=self:module("GunPresentation")
+                        if presentation and type(presentation.Quick)=="function" then pcall(presentation.Quick,target,0.01) end
+                    end
+                end
+            end
+            return original(slot,...)
+        end)
+        self.status.QuickSwitch="快速切枪：开启"
+    end
+    R:every("automation/quickSwitch",0.1,function()
+        if R.settings.quickSwitch then
+            if not R.ledger.Groups.quickSwitch then
+                local ok,message=pcall(R.updateQuickSwitch,R)
+                if not ok then R:off("quickSwitch",message) end
+            elseif not R.ledger:owned("quickSwitch") then
+                R:off("quickSwitch","快速切枪接口已变化，已关闭")
+            end
+        elseif R.ledger.Groups.quickSwitch then
+            local ok,message=pcall(R.ledger.restore,R.ledger,"quickSwitch")
+            if not ok then R:off("quickSwitch",message) end
+        end
+    end,{"quickSwitch"})
+    local priorSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorSetting then priorSetting(self,name,value) end
+        if name=="quickSwitch" then
+            if value then self:updateQuickSwitch()
+            elseif self.ledger.Groups.quickSwitch then assert(self.ledger:restore("quickSwitch"),"快速切枪接口恢复失败") end
+        end
+    end
 end
 
 end)()
@@ -11517,7 +11480,6 @@ return function(R,api)
                 settings[key]=value
             end
         end
-        C.fistSettings(settings)
         local route={}
         for i,point in ipairs(self.route or {}) do
             assert(i<=120 and C.vector(point),"巡逻路线格式无效")
@@ -11569,7 +11531,6 @@ return function(R,api)
                 nextSettings[key]=candidate;updates[key]=candidate
             end
         end
-        C.fistSettings(nextSettings)
         local route={}
         assert(value.route==nil or type(value.route)=="table","巡逻路线格式无效")
         for i,point in ipairs(value.route or {}) do
@@ -11678,7 +11639,7 @@ local InstallStatus = (function()
 -- Collect game data on the runtime owner. GUI jobs receive immutable strings
 -- and never call game modules between protected Instance operations.
 return function(R,labels)
-    local keys={"status","job","gun","fist","melee","profile","car"}
+    local keys={"status","job","gun","profile","car"}
     local applied={}
     local stats={collected=0,painted=0,writes=0,skipped=0,readFailures=0,writeFailures=0}
     local readErrors={}
@@ -11697,7 +11658,6 @@ return function(R,labels)
         stats.collected+=1
         local status=R.status or {}
         local frame={
-            fist=tostring(status.FistRange or "已关闭"),melee=tostring(status.MeleeRange or "已关闭"),
             profile=tostring(status.Profiles or "配置尚未保存"),
         }
         frame.status=read("status",function()
@@ -13877,23 +13837,10 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("伤害 / 爆头 / 穿透 / 弹速 / 弹丸 / 射程均由服务端复核，极高风险。",true)
     right=tabs["枪械"]:AddRightGroupbox("当前枪械")
     local gunLabel=right:AddLabel("等待持枪",true)
-    right=tabs["枪械"]:AddRightGroupbox("拳头范围 / 拳速")
-    toggle(right,"fistRange","启用拳头范围")
-    slider(right,"fistScale","水平范围倍率",1,4,1)
-    right:AddLabel("普通 / Brawl 拳法的轻击、重击与踩踏；仅装备拳头时生效。",true)
-    toggle(right,"fistSpeed","启用拳速调节")
-    slider(right,"fistInterval","连击间隔加速倍率",1,3,2)
-    slider(right,"fistAction","拳头动作速度倍率",1,3,2)
-    slider(right,"fistRecovery","收招保留比例",0.25,1,2)
-    right:AddLabel("拳速适配轻拳与重拳；收招越低越短。范围开关可独立使用。",true)
-    right:AddLabel("保留伤害、体力、踩踏和重拳冷却；实际攻速受原生动作锁与服务器判定影响。",true)
-    local fistLabel=right:AddLabel("已关闭",true)
-    right=tabs["枪械"]:AddRightGroupbox("近战武器范围")
-    toggle(right,"meleeRange","启用近战武器范围")
-    slider(right,"meleeScale","近战水平范围倍率",1,4,1)
-    right:AddLabel("刀、棍棒、冰拳套、糖果杖、盾牌与 SupeSlayer；切换武器自动适配。",true)
-    right:AddLabel("只调整近战接触范围与刀轨；远程波、冰冻范围和移动距离沿用原值。",true)
-    local meleeLabel=right:AddLabel("已关闭",true)
+    right=tabs["枪械"]:AddRightGroupbox("快速切枪")
+    toggle(right,"quickSwitch","快速切枪")
+    right:AddLabel("切枪时调用原生 GunPresentation.Quick，跳过本机拔枪动画与开火前等待。",true)
+    right:AddLabel("只加快本地表现；服务器仍按原规则处理装备请求，不会解除服务器冷却。",true)
     left=tabs["移动与能力"]:AddLeftGroupbox("7 · 人物移动")
     toggle(left,"speed","独立 WASD 高速移动")
     slider(left,"walkSpeed","地面速度",16,100)
@@ -13902,6 +13849,11 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"bhop","按住空格连续跳跃")
     toggle(left,"infiniteStamina","无限体力（客户端锁满）")
     left:AddLabel("人物移动不调用游戏加速技能；导航独立跟随路径点。",true)
+    left=tabs["移动与能力"]:AddLeftGroupbox("自定义朝向")
+    toggle(left,"orientation","朝向")
+    slider(left,"orientationAngle","角度",-180,180,0)
+    dropdown(left,"orientationMode","朝向模式",{"玩家本地视角","自己生物(玩家/NPC)"})
+    left:AddLabel("开启后功能接管人物水平朝向。玩家本地视角：镜头水平朝向+角度；自己生物(玩家/NPC)：开启时自身角色朝向为基准+角度。",true)
     right=tabs["移动与能力"]:AddRightGroupbox("10 / 11 · 念力与激光眼")
     toggle(right,"tk","念力选物 / 锁定辅助")
     dropdown(right,"tkMode","念力选择模式",{"物体优先","敌人优先"})
@@ -14016,18 +13968,17 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"animationFade","淡入时间（秒）",0,1,2)
     dropdown(left,"animationPriority","播放优先级",{"Action4","Action3","Action2","Action","Movement","Idle","Core"})
     toggle(left,"animationLocalOnly","仅本地播放（不向服务器同步）")
-    button(left,"播放选中动画",function()
-        R:playAnimation(R.settings.animationName)
-        library:Notify("正在播放："..tostring(R.settings.animationName),4)
-    end)
-    button(left,"停止选中动画",function()
-        R:stopAnimation(R.settings.animationName,0.1)
-        library:Notify("已停止："..tostring(R.settings.animationName),3)
-    end)
+    toggle(left,"animationPlay","动画播放")
+    toggle(left,"animationPause","动画暂停")
+    toggle(left,"fixedAnimation","固定动画")
+    slider(left,"animationFixedTime","固定动画时间点（0~100）",0,100,0)
     button(left,"停止全部脚本动画",function()
+        if R.settings.animationPlay then R:Set("animationPlay",false) end
         R:stopAllAnimations(0.1)
         library:Notify("已停止全部脚本播放的动画",3)
     end)
+    left:AddLabel("“动画播放”开启即播放当前选中动画，关闭即停止；播放速度与淡入滑块实时作用于当前动画。",true)
+    left:AddLabel("“动画暂停”停在当前帧。“固定动画”开启后按 0~100 调动画进度并停住（0%=开头，100%=结尾）；关闭后从该位置按播放速度继续。",true)
     left:AddLabel("通过游戏原生 AnimationManager 播放 CustomAnimation 动画库；关闭 / 卸载 / 重生会停止脚本播放的动画。",true)
     left:AddLabel("仅本地播放不向服务器同步；关闭后动画可能对其他玩家可见并受服务器校验。",true)
     right=tabs["动画"]:AddRightGroupbox("快捷动作")
@@ -14114,7 +14065,7 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"卸载",function()R:Unload()end)
     right:AddLabel("本地构建已核对所给快照；线上协议、权限及服务器效果仍需实测。",true)
     library:OnUnload(function() R.inLibraryUnload=true;R:Unload();R.inLibraryUnload=false end)
-    R.statusRenderer=InstallStatus(R,{status=statusLabel,job=jobLabel,gun=gunLabel,fist=fistLabel,melee=meleeLabel,profile=profileLabel,car=carLabel})
+    R.statusRenderer=InstallStatus(R,{status=statusLabel,job=jobLabel,gun=gunLabel,profile=profileLabel,car=carLabel})
     applyKeybindPanel()
     library:Notify("已加载 · 9 个选项卡 · RightShift 菜单",5)
 end
@@ -14138,7 +14089,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.3-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.4-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14147,10 +14098,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
-            infiniteStamina=false,quickInteract=false,quickHold=0.05,fistRange=false,fistScale=2,meleeRange=false,meleeScale=2,
-            fistSpeed=false,fistInterval=2,fistAction=2,fistRecovery=0.5,
+            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
+            animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
+            orientation=false,orientationAngle=0,orientationMode="玩家本地视角",
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
             autoEscape=false,autoMugging=false,autoExit=false,advRange=12,lootPriority=false,autoSafes=false,
@@ -14171,10 +14123,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.status.UIContext=uiContext.mode
     local paths={Action="Client/ActionHandler",Aim="Client/Aim",AimProvider="Gameplay/Aim/AimProvider",Guns="Client/Guns",GunDefs="Gameplay/Weapons/Guns",GunPresentation="Gameplay/Weapons/GunPresentation",
         Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",
-        MeleeClient="Client/Melee",MeleeRules="Gameplay/Combat/Melee",
-        SuperPunchRules="Gameplay/Combat/SuperPunch",
-        BladeSweep="Gameplay/Combat/BladeSweep",Body="Gameplay/Character/Body",HitBody="Gameplay/Character/HitBody",LimbConstants="Gameplay/Character/LimbSystem/Constants",CustomAnimation="Gameplay/CustomAnimation",AnimationManager="Gameplay/AnimationManager",
-        NPCCombat="Client/Pedestrians/Combat",
+        AnimationManager="Gameplay/AnimationManager",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
         Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",
@@ -14365,24 +14314,24 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"}
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopFpsBoost"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch"}) do self.ledger:restore(group) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
@@ -14395,7 +14344,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         self:Stop()
         self.running=false
         for _,connection in ipairs(self.connections) do pcall(function()connection:Disconnect()end) end
-        self.cleanupIncomplete=self.staminaHook~=nil or self.ledger.Groups.ray~=nil or self.meleeHook~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil
+        self.cleanupIncomplete=self.staminaHook~=nil or self.ledger.Groups.ray~=nil or self.groundDrive~=nil or self.ledger.Groups.teleport~=nil or self.ledger.Groups.quickSwitch~=nil
         for group in pairs(self.ledger.Groups) do if not self.ledger:restore(group) then self.cleanupIncomplete=true;self:issue(group,"卸载恢复失败") end end
         if self.clearDrawings then self:clearDrawings() end
         for thread in pairs(self.nativeTasks) do
@@ -14417,7 +14366,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         R.focused=false;R:releaseInputs();R:stopNavigation();R:releaseGroundDrive()
     end,true)
     R:connect(R.Services.Input.WindowFocused,function() R.focused=true end,true)
-    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();if R.animationReset then pcall(R.animationReset,R) end;assert(R:restoreMelee(),"重生时拳头引用恢复失败");R.ledger:restore("gun");if R.advReset then R:advReset() end end,true)
+    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();if R.animationReset then pcall(R.animationReset,R) end;if R.stopOrientation then pcall(R.stopOrientation,R) end;R.ledger:restore("gun");R.ledger:restore("quickSwitch");if R.advReset then R:advReset() end end,true)
     R:connect(R.Services.Input.InputBegan,function(input,processed)
         if processed or R.Services.Input:GetFocusedTextBox() then return end
         if input.KeyCode==Enum.KeyCode.End then R:Unload()
@@ -14482,7 +14431,6 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                         for _,flag in ipairs(loop.Flags) do R:off(flag,message,true) end
                         R:issue(name,message)
                         if name:sub(1,7)=="combat/" then pcall(R.releaseInputs,R) end
-                        if name=="combat/melee" then pcall(R.restoreMelee,R) end
                         if name:sub(1,11)=="minigames/" then pcall(R.stopMinigames,R) end
                                 if name=="motion/ground" then pcall(R.stopNavigation,R);pcall(R.releaseGroundDrive,R) end
                         if name=="automation/minigames" then pcall(R.clearMinigames,R) end
