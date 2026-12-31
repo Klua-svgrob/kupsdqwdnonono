@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.7-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.8-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10406,9 +10406,19 @@ return function(R)
     }
     R.animationNameSet={}
     for _,name in ipairs(R.animationNames) do R.animationNameSet[name]=true end
-    R.animationCustomJoints={"Waist","Neck","LeftShoulder","RightShoulder","LeftElbow","RightElbow","LeftWrist","RightWrist","LeftHip","RightHip","LeftKnee","RightKnee","LeftAnkle","RightAnkle","Root"}
+    R.animationCustomJoints={"腰部","颈部","左肩","右肩","左肘","右肘","左腕","右腕","左髋","右髋","左膝","右膝","左踝","右踝","根节点"}
+    R.animationCustomJointNames={["腰部"]="Waist",["颈部"]="Neck",["左肩"]="LeftShoulder",["右肩"]="RightShoulder",["左肘"]="LeftElbow",["右肘"]="RightElbow",["左腕"]="LeftWrist",["右腕"]="RightWrist",["左髋"]="LeftHip",["右髋"]="RightHip",["左膝"]="LeftKnee",["右膝"]="RightKnee",["左踝"]="LeftAnkle",["右踝"]="RightAnkle",["根节点"]="Root"}
     R.animationCustomJointSet={}
-    for _,name in ipairs(R.animationCustomJoints) do R.animationCustomJointSet[name]=true end
+    R.animationCustomJointAliases={}
+    for _,name in ipairs(R.animationCustomJoints) do
+        R.animationCustomJointSet[name]=true
+        R.animationCustomJointAliases[R.animationCustomJointNames[name]]=name
+    end
+    local function canonicalCustomJoint(name)
+        if type(name)~="string" then return nil end
+        if R.animationCustomJointSet[name] then return name end
+        return R.animationCustomJointAliases[name]
+    end
     local function readClientAnimator(character)
         local candidates={}
         local ok,value=pcall(function() return _G and rawget(_G,"ClientAnimator") end)
@@ -10666,8 +10676,8 @@ return function(R)
         local entries={}
         if type(raw)~="string" or raw=="" then return entries end
         for item in string.gmatch(raw,"[^;]+") do
-            local joint,time,x,y,z=string.match(item,"^%s*([%a_]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*$")
-            local name=joint and R.animationCustomJointSet[joint] and joint
+            local joint,time,x,y,z=string.match(item,"^%s*([^,]-)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*$")
+            local name=canonicalCustomJoint(joint)
             if name then
                 local tv,xv,yv,zv=tonumber(time),tonumber(x),tonumber(y),tonumber(z)
                 if tv and xv and yv and zv and tv==tv and xv==xv and yv==yv and zv==zv then
@@ -10704,8 +10714,9 @@ return function(R)
         return entries
     end
     function R:writeCustomKeyframe()
-        local joint=type(self.settings.customAnimJoint)=="string" and self.settings.customAnimJoint or "Waist"
-        if not R.animationCustomJointSet[joint] then error("未知关节："..tostring(joint),0) end
+        local rawJoint=type(self.settings.customAnimJoint)=="string" and self.settings.customAnimJoint or "腰部"
+        local joint=canonicalCustomJoint(rawJoint)
+        if not joint then error("未知关节："..tostring(rawJoint),0) end
         local time=math.clamp(tonumber(self.settings.customAnimTime) or 0,0,100)
         local x=math.clamp(tonumber(self.settings.customAnimRotX) or 0,-180,180)
         local y=math.clamp(tonumber(self.settings.customAnimRotY) or 0,-180,180)
@@ -10799,7 +10810,8 @@ return function(R)
         end
         local joints={}
         for _,name in ipairs(R.animationCustomJoints) do
-            local joint=findCharacterJoint(character,name)
+            local engineName=R.animationCustomJointNames[name] or name
+            local joint=findCharacterJoint(character,engineName)
             if joint then joints[name]=joint end
         end
         self.customAnimJoints=joints
@@ -14439,7 +14451,7 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("仅本地播放不向服务器同步；关闭后动画可能对其他玩家可见并受服务器校验。",true)
     right=tabs["动画"]:AddRightGroupbox("自定义动画")
     right:AddLabel("用游戏 CustomAnimation.AddModifier 本地叠加自定义姿态，不创建轨道、不向服务器同步。",true)
-    dropdown(right,"customAnimJoint","编辑关节",R.animationCustomJoints or {"Waist"})
+    dropdown(right,"customAnimJoint","编辑关节",R.animationCustomJoints or {"腰部"})
     slider(right,"customAnimTime","关键帧时间点（0~100）",0,100,0)
     slider(right,"customAnimRotX","X 角度",-180,180,0)
     slider(right,"customAnimRotY","Y 角度",-180,180,0)
@@ -14457,7 +14469,7 @@ return function(R, MakeLibrary, InstallStatus)
         R:clearCustomKeyframes()
         library:Notify("已清空自定义动画关键帧",3)
     end)
-    text(right,"customAnimationData","动画数据（关节,时间%,X,Y,Z；分号分隔）")
+    text(right,"customAnimationData","动画数据（中文关节,时间%,X,Y,Z；分号分隔）")
     right:AddLabel("关键帧按关节角度线性插值，时间点 0~100 对应 0%~100% 时长；最多 120 条，配置会随档案保存。",true)
     right:AddLabel("播放/预览只作用于本机角色；停止全部脚本动画、关闭开关、重生或卸载会断开修改器并恢复游戏动画。",true)
     left=tabs["设置"]:AddLeftGroupbox("状态与配置")
@@ -14560,7 +14572,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.7-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.8-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14573,8 +14585,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
-            customAnimationData="Waist,0,0,0,0;Waist,50,0,25,0;Waist,100,0,0,0;LeftShoulder,0,0,0,0;LeftShoulder,25,0,0,-70;LeftShoulder,50,0,0,-110;LeftShoulder,75,0,0,-70;LeftShoulder,100,0,0,0;LeftElbow,0,0,0,0;LeftElbow,25,0,0,-35;LeftElbow,50,0,0,-45;LeftElbow,75,0,0,-35;LeftElbow,100,0,0,0",
-            customAnimJoint="Waist",customAnimTime=50,customAnimRotX=0,customAnimRotY=0,customAnimRotZ=0,
+            customAnimationData="腰部,0,0,0,0;腰部,50,0,25,0;腰部,100,0,0,0;左肩,0,0,0,0;左肩,25,0,0,-70;左肩,50,0,0,-110;左肩,75,0,0,-70;左肩,100,0,0,0;左肘,0,0,0,0;左肘,25,0,0,-35;左肘,50,0,0,-45;左肘,75,0,0,-35;左肘,100,0,0,0",
+            customAnimJoint="腰部",customAnimTime=50,customAnimRotX=0,customAnimRotY=0,customAnimRotZ=0,
             customAnimDuration=2,customAnimSpeed=1,customAnimLoop=true,customAnimPreview=false,customAnimPlay=false,
             orientation=false,orientationAngle=0,orientationMode="玩家本地视角",
             -- v1.4 advanced / aggressive additions (default OFF)
