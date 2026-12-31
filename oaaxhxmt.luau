@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.0-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.1-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -8292,6 +8292,9 @@ return function(R)
         return origin
     end
     function R:targetMotion(entry,part)
+        local now=os.clock()
+        local tracks=self.motionTracks
+        if not tracks then tracks={};self.motionTracks=tracks end
         local velocity=entry.Root and entry.Root.AssemblyLinearVelocity
         local replication=self:module("Replication")
         if replication and type(replication.GetVelocity)=="function" then
@@ -8299,6 +8302,34 @@ return function(R)
             if ok and C.vector(value) then velocity=value end
         end
         if not C.vector(velocity) then velocity=Vector3.new(0,0,0) end
+        -- Fallback visual velocity from the aim part's own rendered pose history.
+        -- Some custom-replicated entities expose no velocity sample at all (nil or
+        -- zero, anchored root moved by CFrame), which silently turns movement lead
+        -- into zero; use the recent position delta in that case (or when the
+        -- replicated sample is clearly stale/slower than live visible motion).
+        local position=part and part.Position
+        if C.vector(position) then
+            local sample=tracks[part]
+            if not sample then
+                tracks[part]={At=now,Pos=position}
+            else
+                local age=now-(sample.At or now)
+                if age>=0.06 then
+                    local measured=Vector3.new((position.X-sample.Pos.X)/age,(position.Y-sample.Pos.Y)/age,(position.Z-sample.Pos.Z)/age)
+                    if C.vector(measured) and measured.Magnitude<=400 then
+                        sample.Vel=measured;sample.VelAt=now
+                    end
+                    sample.At=now;sample.Pos=position
+                end
+                if sample.Vel and now-(sample.VelAt or 0)<=0.3 then
+                    local history=sample.Vel
+                    local speed=velocity.Magnitude
+                    if speed<1 or (history.Magnitude>3 and speed<history.Magnitude*0.35) then
+                        velocity=history
+                    end
+                end
+            end
+        end
         local acceleration=Vector3.new(0,0,0)
         local humanoid=entry.Humanoid
         if humanoid and humanoid.Sit~=true and humanoid.FloorMaterial==Enum.Material.Air then
@@ -9145,6 +9176,8 @@ return function(R)
     end
     function R:teleportPacket(channel,payload)
         if not self.settings.bulletTeleport or self:blocked() then return nil end
+        local st=self.settings
+        if (st.silent or st.ragebot) and st.silentMode=="改子弹" and st.bulletTeleportMode=="改包传送" then return nil end
         if channel~="Weapons" and channel~="WeaponsUnreliable" then return nil end
         if type(payload)~="table" or payload.A~="Fire" or not C.vector(payload.O) or not C.vector(payload.D) then return nil end
         local character=self.Player.Character
@@ -9300,13 +9333,25 @@ return function(R)
         return nil
     end
     R:every("combat/teleport",0.016,function()
-        if R.settings.bulletTeleport and R.settings.bulletTeleportMode~="改包传送" then
+        local st=R.settings
+        local closeMuzzleMode=st.bulletTeleport and st.bulletTeleportMode=="枪口贴近"
+        -- 改子弹 predicts along the real projectile flight. Teleport fast-forward
+        -- resolves bullets against the current rendered pose (and rewrites D for
+        -- near-crosshair shots), which cancels movement lead; let 改子弹 win until
+        -- silent/ragebot is off or the principle is switched back to 改准星.
+        local silentBulletPriority=(st.silent or st.ragebot) and st.silentMode=="改子弹" and not closeMuzzleMode
+        if silentBulletPriority then
+            R:restoreTeleportHooks();R.teleportList=nil
+            R.status.BulletTeleport=st.bulletTeleport and "改子弹静默使用中，子弹传送已暂停" or nil
+            return
+        end
+        if st.bulletTeleport and st.bulletTeleportMode~="改包传送" then
             R:restoreTeleportHooks();R.teleportList=nil
             return
         end
         -- Never wrap legacy teleport hooks around still-installed closeDir hooks.
         if R.restoreCloseDirHooks then R:restoreCloseDirHooks() end
-        if not R.settings.bulletTeleport or R:blocked() then
+        if not st.bulletTeleport or R:blocked() then
             R:restoreTeleportHooks()
             R.teleportList=nil
             R.status.BulletTeleport=nil
@@ -9679,11 +9724,29 @@ return function(R)
                 end
                 if channel=="Weapons" or channel=="WeaponsUnreliable" then
                     if type(payload)=="table" and payload.A=="Fire" and C.vector(payload.O) then
+                        local now=os.clock()
+                        local key=nil
+                        if payload.I~=nil and C.finite(payload.T) then
+                            key=tostring(channel)..":"..tostring(payload.I)..":"..tostring(payload.T)
+                        end
+                        local prior=R.silentBulletSent
+                        if key and prior and prior.Key==key and now-prior.At<0.3 and (prior.Origin-payload.O).Magnitude<0.01 then
+                            -- WeaponsUnreliable resends the exact same Fire table 0.05s
+                            -- later. Reuse the first predicted direction and do not arm
+                            -- another local Shot record (that Shot already happened);
+                            -- re-solving later would send a second, further-lead packet
+                            -- for the same shot id and desync the server bullet.
+                            local copy=table.clone(payload)
+                            copy.D=prior.Direction
+                            if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
+                            return nativeSend(channel,copy,extra1,extra2)
+                        end
                         local okDir,dir,point=pcall(R.silentBulletDirection,R,payload.O)
                         if okDir and dir then
                             local copy=table.clone(payload)
                             copy.D=dir
-                            R.silentBulletShot={At=os.clock(),Origin=payload.O,Direction=dir,Point=point}
+                            if key then R.silentBulletSent={At=now,Key=key,Origin=payload.O,Direction=dir,Point=point} end
+                            R.silentBulletShot={At=now,Origin=payload.O,Direction=dir,Point=point}
                             if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
                             return nativeSend(channel,copy,extra1,extra2)
                         end
@@ -9720,6 +9783,7 @@ return function(R)
     end
     function R:restoreSilentBulletHooks()
         self.silentBulletShot=nil
+        self.silentBulletSent=nil
         if not self.ledger.Groups.silentBullet then return true end
         return self.ledger:restore("silentBullet")
     end
@@ -13900,7 +13964,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.0-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.1-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
