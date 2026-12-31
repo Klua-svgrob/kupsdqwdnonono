@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.16.5-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.16.6-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10376,6 +10376,256 @@ return function(R)
         end
         return false
     end
+
+    -- ===== 动画播放器（游戏原生 AnimationManager / CustomAnimation 库）=====
+    R.animationNames={
+        "BaseballBat/Heavy",
+        "BaseballBat/M1/1",
+        "BaseballBat/M1/2",
+        "BaseballBat/M1/3",
+        "BaseballBat/M1/4",
+        "Baton/Heavy",
+        "Baton/Idle",
+        "Baton/M1/1",
+        "Baton/M1/2",
+        "Baton/M1/3",
+        "Baton/M1/4",
+        "CandyCane/Heavy",
+        "CandyCane/M1/1",
+        "CandyCane/M1/2",
+        "CandyCane/M1/3",
+        "CandyCane/M1/4",
+        "CandyCane/M1/5",
+        "Crowbar/Heavy",
+        "Crowbar/M1/1",
+        "Crowbar/M1/2",
+        "Crowbar/M1/3",
+        "Crowbar/M1/4",
+        "Default/Getup",
+        "Default/Idle",
+        "Fists/Block/Idle",
+        "Fists/Block/Reactions/1",
+        "Fists/Block/Reactions/2",
+        "Fists/Block/Reactions/3",
+        "Fists/Brawl/M1/1",
+        "Fists/Brawl/M1/2",
+        "Fists/Brawl/M1/3",
+        "Fists/Brawl/M1/4",
+        "Fists/Brawl/M1/5",
+        "Fists/Equip",
+        "Fists/Heavy",
+        "Fists/M1/1",
+        "Fists/M1/2",
+        "Fists/M1/3",
+        "Fists/M1/4",
+        "Fists/M1/5",
+        "Fists/Stomp",
+        "HitReactions/1",
+        "HitReactions/2",
+        "HitReactions/3",
+        "HitReactions/4",
+        "HitReactions/DodgePassive/1",
+        "HitReactions/DodgePassive/2",
+        "HitReactions/Mild/1",
+        "HitReactions/Mild/2",
+        "Knife/Heavy",
+        "Knife/M1/1",
+        "Knife/M1/2",
+        "Knife/M1/3",
+        "Knife/M1/4",
+        "Knockback/Air/Falling",
+        "Knockback/Air/Impact",
+        "Knockback/Air/Landing",
+        "Knockback/Pounce/DoubleKnockback",
+        "Knockback/Roll/KnockbackRoll",
+        "Knockback/Wallsplat/Knockback",
+        "Knockback/Wallsplat/WallStun",
+        "Locomotion/Fall",
+        "Locomotion/Jump",
+        "Locomotion/Quick Run/1",
+        "Locomotion/Quick Run/2",
+        "Locomotion/Roblox/Cheer",
+        "Locomotion/Roblox/Click To Move Failure",
+        "Locomotion/Roblox/Climb",
+        "Locomotion/Roblox/Dance 1/1",
+        "Locomotion/Roblox/Dance 1/2",
+        "Locomotion/Roblox/Dance 1/3",
+        "Locomotion/Roblox/Dance 2/1",
+        "Locomotion/Roblox/Dance 2/2",
+        "Locomotion/Roblox/Dance 2/3",
+        "Locomotion/Roblox/Dance 3/1",
+        "Locomotion/Roblox/Dance 3/2",
+        "Locomotion/Roblox/Dance 3/3",
+        "Locomotion/Roblox/Fall",
+        "Locomotion/Roblox/Idle/1",
+        "Locomotion/Roblox/Idle/2",
+        "Locomotion/Roblox/Jump",
+        "Locomotion/Roblox/Laugh",
+        "Locomotion/Roblox/Point",
+        "Locomotion/Roblox/Sit",
+        "Locomotion/Roblox/Tool Lunge",
+        "Locomotion/Roblox/Tool None",
+        "Locomotion/Roblox/Tool Slash",
+        "Locomotion/Roblox/Walk",
+        "Locomotion/Roblox/Wave",
+        "Locomotion/Run",
+        "Locomotion/Walk",
+        "Medkit/Revive",
+        "Movement/Boosts/WallBoost",
+        "Movement/Bounce/1",
+        "Movement/Climb",
+        "Movement/Crouch/Down",
+        "Movement/Crouch/Idle",
+        "Movement/Crouch/Walk",
+        "Movement/Dash/Back",
+        "Movement/Dash/Forward",
+        "Movement/Dash/Left",
+        "Movement/Dash/Right",
+        "Movement/Land/Hard",
+        "Movement/Land/Soft",
+        "Movement/Limbs/Crawl",
+        "Movement/Roll",
+        "Movement/Slide",
+        "Movement/SlideEnd",
+        "Movement/SlideKneel",
+        "Movement/SlideLoop",
+        "Movement/SlideStart",
+        "Movement/Swim/Breast",
+        "Movement/Swim/Crawl",
+        "Movement/Swim/Hover",
+        "Movement/Swim/Tread",
+        "Movement/Swim/Under",
+        "Movement/Vault/Vault1",
+        "Movement/Vault/Vault2",
+        "Movement/Vault/Vault3",
+        "Movement/Vault/Vault4",
+        "Movement/Vault/Vault5",
+        "Movement/WallRun/Left/Jump",
+        "Movement/WallRun/Left/Run",
+        "Movement/WallRun/Left/Slide",
+        "Movement/WallRun/Left/Start",
+        "Movement/WallRun/Right/Jump",
+        "Movement/WallRun/Right/Run",
+        "Movement/WallRun/Right/Slide",
+        "Movement/WallRun/Right/Start",
+        "Movement/WallWalk/Gojo/WallLand",
+        "Movement/WallWalk/Gojo/WallTakeoff",
+        "Powers/Homelander/Fly/Back",
+        "Powers/Homelander/Fly/Cruise",
+        "Powers/Homelander/Fly/Fast",
+        "Powers/Homelander/Fly/Forward",
+        "Powers/Homelander/Fly/Hyper",
+        "Powers/Homelander/Fly/Idle",
+        "Powers/Homelander/Fly/Land",
+        "Powers/Homelander/Fly/Left",
+        "Powers/Homelander/Fly/Right",
+        "Powers/Homelander/Fly/Takeoff",
+        "Powers/Homelander/Fly/Thrust",
+        "Powers/Homelander/Fly/Up",
+        "Powers/Homelander/Obtain",
+        "Shield/M1/1",
+        "Shield/M1/2",
+        "Shield/M1/3",
+        "Shield/M1/4",
+        "Shield/Slam",
+        "Status/Burning",
+        "Status/Ignite",
+    }
+    R.animationNameSet={}
+    for _,name in ipairs(R.animationNames) do R.animationNameSet[name]=true end
+    R.animationQuick={
+        {Label="挥手",Path="Locomotion/Roblox/Wave",Loop=false},
+        {Label="指向",Path="Locomotion/Roblox/Point",Loop=false},
+        {Label="舞蹈 1",Path="Locomotion/Roblox/Dance 1/1",Loop=true},
+        {Label="舞蹈 2",Path="Locomotion/Roblox/Dance 2/1",Loop=true},
+        {Label="舞蹈 3",Path="Locomotion/Roblox/Dance 3/1",Loop=true},
+        {Label="大笑",Path="Locomotion/Roblox/Laugh",Loop=false},
+        {Label="欢呼",Path="Locomotion/Roblox/Cheer",Loop=false},
+        {Label="坐下",Path="Locomotion/Roblox/Sit",Loop=true},
+        {Label="失败动作",Path="Locomotion/Roblox/Click To Move Failure",Loop=false},
+        {Label="踩踏",Path="Fists/Stomp",Loop=false},
+        {Label="燃烧",Path="Status/Burning",Loop=true},
+        {Label="复活",Path="Medkit/Revive",Loop=false},
+    }
+    local function readClientAnimator(character)
+        local candidates={}
+        local ok,value=pcall(function() return _G and rawget(_G,"ClientAnimator") end)
+        if ok then candidates[#candidates+1]=value end
+        ok,value=pcall(function() return shared and rawget(shared,"ClientAnimator") end)
+        if ok then candidates[#candidates+1]=value end
+        for _,animator in ipairs(candidates) do
+            if type(animator)=="table" and animator.Entity==character and not animator._Destroyed and type(animator.Play)=="function" then return animator end
+        end
+        return nil
+    end
+    function R:animationManager()
+        local character=self.Player and self.Player.Character
+        assert(character and character.Parent~=nil and character:FindFirstChildOfClass("Humanoid"),"等待角色")
+        local existing=readClientAnimator(character)
+        if existing then
+            if self.animationOwnedManager and self.animationOwnedManager.Entity~=character then
+                pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil
+            end
+            return existing,character
+        end
+        local owned=self.animationOwnedManager
+        if owned and owned.Entity==character and not owned._Destroyed then return owned,character end
+        if owned then pcall(owned.Destroy,owned);self.animationOwnedManager=nil end
+        local module=self:need("AnimationManager",{"new"})
+        owned=module.new(character)
+        self.animationOwnedManager=owned
+        return owned,character
+    end
+    function R:stopAnimation(path,fade)
+        local records=self.animationTracks or {}
+        local keep={}
+        for _,record in ipairs(records) do
+            if record.Path==path then
+                local manager=record.Manager
+                if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
+            else keep[#keep+1]=record end
+        end
+        self.animationTracks=keep
+    end
+    function R:animationReset()
+        self.animationTracks={}
+        if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
+        self.status.Animation=nil
+    end
+    function R:stopAllAnimations(fade)
+        local records=self.animationTracks or {}
+        self.animationTracks={}
+        for _,record in ipairs(records) do
+            local manager=record.Manager
+            if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
+        end
+        if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
+        self.status.Animation=nil
+    end
+    function R:playAnimation(path,override)
+        path=path or self.settings.animationName
+        assert(type(path)=="string" and self.animationNameSet[path],"未知动画："..tostring(path))
+        local options=override or {}
+        local manager=self:animationManager()
+        local loop=options.loop;if loop==nil then loop=self.settings.animationLoop==true end
+        local localOnly=options.localOnly;if localOnly==nil then localOnly=self.settings.animationLocalOnly==true end
+        local opts={
+            FadeTime=math.clamp(tonumber(options.fade or self.settings.animationFade) or 0.1,0,1),
+            Weight=1,
+            Speed=math.clamp(tonumber(options.speed or self.settings.animationSpeed) or 1,0.1,5),
+            Looped=loop==true,
+            Priority=options.priority or self.settings.animationPriority or "Action4",
+            Reusable=loop==true,
+        }
+        if localOnly then opts.NoReplicate=true;opts.Origin="LocalVisual" end
+        self:stopAnimation(path,0.05)
+        local ok,track=pcall(manager.Play,manager,path,opts)
+        if not ok or not track then error("动画播放失败："..path.."（"..tostring(track).."）") end
+        self.animationTracks=self.animationTracks or {}
+        table.insert(self.animationTracks,{Manager=manager,Track=track,Path=path,At=os.clock()})
+        self.status.Animation="播放中："..path
+        return track
+    end
 end
 
 end)()
@@ -13108,7 +13358,7 @@ return function(R, MakeLibrary, InstallStatus)
     library.ToggleKeybind=Enum.KeyCode.RightShift
     local window=library:CreateWindow({Title="83200528182906 · Zenth",Footer="v"..R.version.." · RightShift 菜单 / F8 停止 / End 卸载",Center=true,AutoShow=true,Resizable=true})
     local tabs={}
-    for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","载具","攻击","自动化","设置"}) do tabs[name]=window:AddTab(name) end
+    for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","载具","攻击","自动化","动画","设置"}) do tabs[name]=window:AddTab(name) end
     local syncing=false
     local profileInputError
     local function applyKeybindPanel()
@@ -13378,6 +13628,35 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"清空巡逻路线",function()R:clearRoute()end)
     local jobLabel=right:AddLabel("尚未启动",true)
     right:AddLabel("手动按 WASD 暂停导航；菜单、输入、失焦和死亡时暂停操作。",true)
+    left=tabs["动画"]:AddLeftGroupbox("动画播放器（本机角色）")
+    dropdown(left,"animationName","选择动画",R.animationNames or {"Locomotion/Roblox/Wave"})
+    toggle(left,"animationLoop","循环播放")
+    slider(left,"animationSpeed","播放速度倍率",0.25,3,2)
+    slider(left,"animationFade","淡入时间（秒）",0,1,2)
+    dropdown(left,"animationPriority","播放优先级",{"Action4","Action3","Action2","Action","Movement","Idle","Core"})
+    toggle(left,"animationLocalOnly","仅本地播放（不向服务器同步）")
+    button(left,"播放选中动画",function()
+        R:playAnimation(R.settings.animationName)
+        library:Notify("正在播放："..tostring(R.settings.animationName),4)
+    end)
+    button(left,"停止选中动画",function()
+        R:stopAnimation(R.settings.animationName,0.1)
+        library:Notify("已停止："..tostring(R.settings.animationName),3)
+    end)
+    button(left,"停止全部脚本动画",function()
+        R:stopAllAnimations(0.1)
+        library:Notify("已停止全部脚本播放的动画",3)
+    end)
+    left:AddLabel("通过游戏原生 AnimationManager 播放 CustomAnimation 动画库；关闭 / 卸载 / 重生会停止脚本播放的动画。",true)
+    left:AddLabel("仅本地播放不向服务器同步；关闭后动画可能对其他玩家可见并受服务器校验。",true)
+    right=tabs["动画"]:AddRightGroupbox("快捷动作")
+    for _,item in ipairs(R.animationQuick or {}) do
+        button(right,item.Label,function()
+            R:playAnimation(item.Path,{loop=item.Loop})
+            library:Notify("播放："..item.Label,3)
+        end)
+    end
+    right:AddLabel("快捷动作使用上方速度、淡入与优先级；循环动作持续播放直到停止。",true)
     left=tabs["设置"]:AddLeftGroupbox("状态与配置")
     local statusLabel=left:AddLabel("正在读取游戏模块",true)
     text(left,"profileName","配置名称")
@@ -13456,7 +13735,7 @@ return function(R, MakeLibrary, InstallStatus)
     library:OnUnload(function() R.inLibraryUnload=true;R:Unload();R.inLibraryUnload=false end)
     R.statusRenderer=InstallStatus(R,{status=statusLabel,job=jobLabel,gun=gunLabel,fist=fistLabel,melee=meleeLabel,profile=profileLabel,car=carLabel})
     applyKeybindPanel()
-    library:Notify("已加载 · 8 个选项卡 · RightShift 菜单",5)
+    library:Notify("已加载 · 9 个选项卡 · RightShift 菜单",5)
 end
 
 end)()
@@ -13478,7 +13757,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.5-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.6-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -13490,6 +13769,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             infiniteStamina=false,quickInteract=false,quickHold=0.05,fistRange=false,fistScale=2,meleeRange=false,meleeScale=2,
             fistSpeed=false,fistInterval=2,fistAction=2,fistRecovery=0.5,
             profileName="默认",profileChoice="默认",showKeybinds=false,
+            animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
             autoEscape=false,autoMugging=false,autoExit=false,advRange=12,lootPriority=false,autoSafes=false,
@@ -13512,7 +13792,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",
         MeleeClient="Client/Melee",MeleeRules="Gameplay/Combat/Melee",
         SuperPunchRules="Gameplay/Combat/SuperPunch",
-        BladeSweep="Gameplay/Combat/BladeSweep",Body="Gameplay/Character/Body",HitBody="Gameplay/Character/HitBody",LimbConstants="Gameplay/Character/LimbSystem/Constants",CustomAnimation="Gameplay/CustomAnimation",
+        BladeSweep="Gameplay/Combat/BladeSweep",Body="Gameplay/Character/Body",HitBody="Gameplay/Character/HitBody",LimbConstants="Gameplay/Character/LimbSystem/Constants",CustomAnimation="Gameplay/CustomAnimation",AnimationManager="Gameplay/AnimationManager",
         NPCCombat="Client/Pedestrians/Combat",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
@@ -13714,7 +13994,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         for _,name in ipairs(keys) do self.settings[name]=false end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
@@ -13755,7 +14035,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         R.focused=false;R:releaseInputs();R:stopNavigation();R:releaseGroundDrive()
     end,true)
     R:connect(R.Services.Input.WindowFocused,function() R.focused=true end,true)
-    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();assert(R:restoreMelee(),"重生时拳头引用恢复失败");R.ledger:restore("gun");if R.advReset then R:advReset() end end,true)
+    R:connect(R.Player.CharacterAdded,function() R.target=nil;R:releaseInputs();R:stopNavigation();R:stopMotion();if R.animationReset then pcall(R.animationReset,R) end;assert(R:restoreMelee(),"重生时拳头引用恢复失败");R.ledger:restore("gun");if R.advReset then R:advReset() end end,true)
     R:connect(R.Services.Input.InputBegan,function(input,processed)
         if processed or R.Services.Input:GetFocusedTextBox() then return end
         if input.KeyCode==Enum.KeyCode.End then R:Unload()
