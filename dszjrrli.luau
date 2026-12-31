@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.16.2 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.16.3 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -9841,7 +9841,59 @@ return function(R)
         if rawFire(name,down,"adv") then state.inputs[name]=down;return true end
         return false
     end
+
+    -- Virtual keyboard input for vehicle driving / ATrain. Ref-counted per owner.
+    local vim=nil
+    pcall(function() vim=game:GetService("VirtualInputManager") end)
+    local function sendVirtual(key,down)
+        if not vim then return false end
+        return (pcall(function() vim:SendKeyEvent(down,key,false,game) end))
+    end
+
+    -- ===== 自动挣脱：连按空格走原生挣脱链 =====
+    -- 原生协议全部由按键触发，不是靠外部直接拼包：
+    --   * 祖国人抓取 Client_NeckGrab / 锁喉 Client_Cloak：监听 UserInputService.JumpRequest 与
+    --     InputBegan(Space|ButtonA) 调 TryStruggle/TryChokeStruggle，由客户端自己限速并发 NeckGrab {Action="Struggle"} / Cloak {Choke="Struggle"}；
+    --   * 蛛网炸弹 / 绳索 / 电击 / 蛛丝拖拽 Client_Rope_Struggle：监听 ActionHandler.JumpAttempt（JumpIntent 默认键 Space），
+    --     按下时走 SilkBomb.Struggle() 发 SilkBomb {S="Struggle"}，或累计 RopeFast {N=..}，或发 SilkTug {Round,Tap}。
+    -- 因此被抓住期间反复“按下→松开”空格即可，限速、体力、Tap 计数、PressSide 全由原生代码处理。
+    -- spaceApi 取值：key-enum（UNC keypress/keyrelease 收 Enum.KeyCode）→ key-vk（Real 收 Windows VK 32）
+    --                → vim（VirtualInputManager）→ action（ActionHandler JumpIntent 兜底）。
+    local spaceApi=nil
+    local function pressSpace(down)
+        for _=1,4 do
+            if spaceApi==nil then
+                if type(keypress)=="function" and type(keyrelease)=="function" then spaceApi="key-enum"
+                elseif vim then spaceApi="vim"
+                else spaceApi="action" end
+            end
+            if spaceApi=="key-enum" then
+                local fn=down and keypress or keyrelease
+                if pcall(fn,Enum.KeyCode.Space) then return true end
+                spaceApi="key-vk"
+            elseif spaceApi=="key-vk" then
+                local fn=down and keypress or keyrelease
+                if pcall(fn,32) then return true end
+                spaceApi=vim and "vim" or "action"
+            elseif spaceApi=="vim" then
+                if sendVirtual(Enum.KeyCode.Space,down) then return true end
+                spaceApi="action"
+            else
+                return rawFire("JumpIntent",down,"escape")
+            end
+        end
+        return false
+    end
+    local function releaseEscapeSpace()
+        local esc=state.escape
+        if type(esc)=="table" and esc.spaceHeld then
+            pressSpace(false)
+            esc.spaceHeld=false
+        end
+    end
+
     function R:advReleaseInputs()
+        releaseEscapeSpace()
         local names={}
         for name,down in pairs(state.inputs) do if down then names[#names+1]=name end end
         for _,name in ipairs(names) do rawFire(name,false,"adv");state.inputs[name]=nil end
@@ -9872,13 +9924,6 @@ return function(R)
         return true
     end
 
-    -- Virtual keyboard input for vehicle driving / ATrain. Ref-counted per owner.
-    local vim=nil
-    pcall(function() vim=game:GetService("VirtualInputManager") end)
-    local function sendVirtual(key,down)
-        if not vim then return false end
-        return (pcall(function() vim:SendKeyEvent(down,key,false,game) end))
-    end
     local function holdKey(owner,key,down)
         state.ownedKeys[owner]=state.ownedKeys[owner] or {}
         local owned=state.ownedKeys[owner]
@@ -10350,56 +10395,42 @@ return function(R)
         setStatus("上铐："..best.Name)
     end
 
-    local function runEscape()
-        if not R.settings.autoEscape then
-            state.escape={}
-            return
-        end
-        local character=R:body();if not character then return end
-        local clock=now();local esc=state.escape
-        local sent=nil
+    -- 被抓住的判定：返回当前挣脱类型（用于状态栏显示），未受困返回 nil。
+    local function escapeReason(character)
+        if character:GetAttribute("SilkCaught")==true then return "蛛网炸弹" end
+        if character:GetAttribute("Grabbed")~=nil or typeof(character:GetAttribute("GrabEscape"))=="number" then return "祖国人抓取" end
+        if character:GetAttribute("Choking")~=nil or typeof(character:GetAttribute("ChokeEscape"))=="number" then return "锁喉" end
+        if character:GetAttribute("RopedBy")~=nil or character:GetAttribute("TasedBy")~=nil or typeof(character:GetAttribute("RopeStruggle"))=="number" then return "绳索/电击" end
+        local round=character:GetAttribute("SilkTowRound")
+        if typeof(round)=="number" and round~=0 then return "蛛丝拖拽" end
+        return nil
+    end
 
-        -- Cloak 锁喉：原生 TryChokeStruggle 限速 1/(CHOKE.StruggleRate*1.15)=0.14493s，发 Cloak {Choke="Struggle"}。
-        if (character:GetAttribute("Choking")~=nil or typeof(character:GetAttribute("ChokeEscape"))=="number")
-            and clock>=(esc.nextChokeAt or 0) then
-            esc.nextChokeAt=clock+0.145
-            netSend("Cloak",{Choke="Struggle"},false)
-            sent="锁喉"
-        end
-
-        -- 祖国人 NeckGrab 颈抓：原生要求受害者带 Grabbed 属性且 GrabEscape 为 number，限速 1/(Rate*1.15)=0.14493s。
-        local grabbed=character:GetAttribute("Grabbed")~=nil
-        local grabEscape=character:GetAttribute("GrabEscape")
-        if grabbed and typeof(grabEscape)=="number" and clock>=(esc.nextGrabAt or 0) then
+    -- 兜底直连协议：只在平台既没有 keypress/keyrelease 也没有 VirtualInputManager（spaceApi=="action"）时使用。
+    -- grabOnly=true 时只补 ActionHandler 链覆盖不到的颈抓/锁喉直连包；false 时全部直连（含蛛网/绳索/蛛丝）。
+    local function directEscape(character,clock,grabOnly)
+        local esc=state.escape
+        if character:GetAttribute("Grabbed")~=nil and typeof(character:GetAttribute("GrabEscape"))=="number" and clock>=(esc.nextGrabAt or 0) then
             esc.nextGrabAt=clock+0.145
             netSend("NeckGrab",{Action="Struggle"},false)
-            sent="颈抓"
         end
-
-        -- 蛛网炸弹（SilkBomb）：原生被糊住（SilkCaught==true）时发 SilkBomb {S="Struggle"}，最短间隔 TapInterval*0.75=0.07875s。
+        if (character:GetAttribute("Choking")~=nil or typeof(character:GetAttribute("ChokeEscape"))=="number") and clock>=(esc.nextChokeAt or 0) then
+            esc.nextChokeAt=clock+0.145
+            netSend("Cloak",{Choke="Struggle"},false)
+        end
+        if grabOnly then return end
         local caught=character:GetAttribute("SilkCaught")==true
         if caught then
-            if clock>=(esc.nextWebAt or 0) then
-                esc.nextWebAt=clock+0.08
-                netSend("SilkBomb",{S="Struggle"},false)
-                sent="蛛网炸弹"
-            end
+            if clock>=(esc.nextWebAt or 0) then esc.nextWebAt=clock+0.08;netSend("SilkBomb",{S="Struggle"},false) end
         else
             esc.nextWebAt=0
         end
-
-        -- 绳索 / 电击：原生按 0.1s 发送累计连按次数（STRUGGLE.Burst=4），被蛛网糊住时不发 RopeFast。
         local roped=character:GetAttribute("RopedBy")~=nil
         local tased=character:GetAttribute("TasedBy")~=nil
-        local ropeStruggle=character:GetAttribute("RopeStruggle")
-        if (roped or tased) and not caught and typeof(ropeStruggle)=="number"
-            and clock>=(esc.nextRopeAt or 0) then
+        if (roped or tased) and not caught and typeof(character:GetAttribute("RopeStruggle"))=="number" and clock>=(esc.nextRopeAt or 0) then
             esc.nextRopeAt=clock+0.1
             netSend("RopeFast",{N=4},false)
-            sent="绳索/电击"
         end
-
-        -- 蛛丝拖拽：SilkTug {Round,Tap} 连按间隔不低于 0.065s；被糊/绳/电击时暂停。
         local round=character:GetAttribute("SilkTowRound")
         if typeof(round)=="number" and round~=0 and not caught and not roped and not tased then
             if esc.silkRound~=round then esc.silkRound=round;esc.silkTaps=0 end
@@ -10407,13 +10438,39 @@ return function(R)
                 esc.nextSilkAt=clock+0.065
                 esc.silkTaps=(esc.silkTaps or 0)+1
                 netSend("SilkTug",{Round=math.abs(round),Tap=esc.silkTaps},false)
-                sent="蛛丝拖拽"
             end
         else
             esc.silkRound=nil;esc.silkTaps=0
         end
+    end
 
-        if sent then setStatus("自动挣脱："..sent) end
+    local function runEscape()
+        if not R.settings.autoEscape then
+            releaseEscapeSpace()
+            state.escape={}
+            return
+        end
+        local character=R:body()
+        local reason=character and escapeReason(character) or nil
+        if not reason then
+            releaseEscapeSpace()
+            return
+        end
+        local esc=state.escape
+        if esc.spaceHeld then
+            -- 上一拍按下 → 这一拍松开，形成一次完整按键（InputBegan/JumpAttempt 只在按下时触发一次）。
+            pressSpace(false)
+            esc.spaceHeld=false
+        else
+            local pressed=pressSpace(true)
+            esc.spaceHeld=pressed
+            if pressed then
+                if spaceApi=="action" then directEscape(character,now(),true) end
+            else
+                directEscape(character,now(),false)
+            end
+        end
+        setStatus("自动挣脱："..reason.." · 连按空格")
     end
 
     -- Advanced aim target used by combat's AimProvider wrapper.
@@ -10570,7 +10627,7 @@ return function(R)
     R:every("advanced/minigame",0.05,function()
         local st=R.settings
         applyCooldownState()
-        if R:blocked() then return end
+        if R:blocked() then releaseEscapeSpace();return end
         runCuffs()
         runEscape()
         if st.autoSerumBox then runSerumBox() end
@@ -11864,7 +11921,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.3",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
