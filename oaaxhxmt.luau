@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.1-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.2-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -11349,7 +11349,29 @@ return function(R,api)
     local DIRECTORY="place83200528182906-obs-configs"
     local LEGACY="place83200528182906-obs.json"
     local SCOPE="83200528182906/obs"
+    local KEY_MODES={Toggle=true,Hold=true,Always=true}
     R.configFS=api or {read=readfile,write=writefile,list=listfiles,exists=isfile,folder=isfolder,mkdir=makefolder,delete=delfile}
+    local function keyName(raw)
+        if raw==nil then return "None" end
+        if type(raw)=="string" then return raw end
+        local ok,name=pcall(function() return raw.Name end)
+        if ok and type(name)=="string" then return name end
+        return nil
+    end
+    local function encodeKeybind(picker)
+        if type(picker)~="table" then return nil end
+        local key,mode
+        local value=picker.Value
+        if type(value)=="table" then
+            if type(value.Key)=="string" then key=value.Key end
+            if type(value.Mode)=="string" then mode=value.Mode end
+        end
+        if key==nil then key=keyName(picker.Key) end
+        if mode==nil then mode=picker.Mode end
+        if type(key)~="string" or #key<1 or #key>40 or not key:match("^[%w_]+$") then return nil end
+        if type(mode)~="string" or not KEY_MODES[mode] then return nil end
+        return {Key=key,Mode=mode}
+    end
     local function path(name)
         local canonical,file=C.profileKey(name)
         return DIRECTORY.."/"..file,canonical
@@ -11400,7 +11422,16 @@ return function(R,api)
             assert(i<=120 and C.vector(point),"巡逻路线格式无效")
             route[i]={point.X,point.Y,point.Z}
         end
-        local encoded=self.Services.Http:JSONEncode({version=2,scope=SCOPE,name=canonical,settings=settings,route=route})
+        local keybinds={}
+        if type(self.keybindPickers)=="table" then
+            for feature,picker in pairs(self.keybindPickers) do
+                if type(feature)=="string" and feature:match("^[%w_]+$") then
+                    local entry=encodeKeybind(picker)
+                    if entry then keybinds[feature]=entry end
+                end
+            end
+        end
+        local encoded=self.Services.Http:JSONEncode({version=2,scope=SCOPE,name=canonical,settings=settings,route=route,keybinds=keybinds})
         ensureFolder(fs);fs.write(file,encoded)
         if type(fs.read)=="function" then assert(fs.read(file)==encoded,"配置写入回读不一致") end
         self.settings.profileName=canonical
@@ -11444,6 +11475,18 @@ return function(R,api)
             assert(i<=120 and type(point)=="table" and C.finite(point[1]) and C.finite(point[2]) and C.finite(point[3]),"巡逻路线坐标无效")
             route[i]=Vector3.new(point[1],point[2],point[3])
         end
+        local keyUpdates={}
+        assert(value.keybinds==nil or type(value.keybinds)=="table","快捷键配置格式无效")
+        if value.keybinds~=nil then
+            local count=0
+            for feature,entry in pairs(value.keybinds) do
+                count+=1
+                assert(count<=32 and type(feature)=="string" and #feature>=1 and #feature<=48 and feature:match("^[%w_]+$"),"快捷键配置字段无效")
+                assert(type(entry)=="table" and type(entry.Key)=="string" and #entry.Key>=1 and #entry.Key<=40 and entry.Key:match("^[%w_]+$"),"快捷键按键无效："..tostring(feature))
+                assert(type(entry.Mode)=="string" and KEY_MODES[entry.Mode],"快捷键模式无效："..tostring(feature))
+                keyUpdates[feature]={Key=entry.Key,Mode=entry.Mode}
+            end
+        end
         -- Validate the entire file before stopping or changing live settings.
         -- Stop() cleans up active hooks/inputs and resets every stopKey.
         self:Stop()
@@ -11459,13 +11502,38 @@ return function(R,api)
             end
         end
         if changed then self.revision=(self.revision or 0)+1 end
+        -- KeyPicker writes touch live UI controls, so they are queued for a
+        -- fresh owned UI job just like pendingControls (never from the native
+        -- filesystem/helper worker that can execute loadProfile).
+        self.pendingKeybinds=(next(keyUpdates)~=nil) and keyUpdates or nil
         self.route=route;self.settings.profileName=canonical;self.activeProfile=canonical
         -- Native cleanup and filesystem/JSON operations must finish before UI
         -- painting. The runtime applies this data from a fresh owned UI job.
         self.pendingControls=self.pendingControls or {}
         for key,setting in pairs(self.settings) do if key~="profileChoice" then self.pendingControls[key]=setting end end
-        self.status.Profiles=(legacy and "已读取旧版默认配置" or "已读取："..canonical).."；开关与参数同步恢复"
+        self.status.Profiles=(legacy and "已读取旧版默认配置" or "已读取："..canonical).."；开关、参数、快捷键与路线同步恢复"
         return canonical
+    end
+    function R:applyKeybinds(updates)
+        if type(self.keybindPickers)~="table" or type(updates)~="table" then return end
+        for feature,entry in pairs(updates) do
+            local picker=self.keybindPickers[feature]
+            if type(picker)=="table" and type(entry)=="table" then
+                if type(picker.SetValue)=="function" then
+                    picker:SetValue({Key=entry.Key,Mode=entry.Mode},true)
+                else
+                    picker.Key=entry.Key;picker.Mode=entry.Mode
+                    picker.Value={Key=entry.Key,Mode=entry.Mode}
+                end
+                if picker.Mode=="Always" then picker.State=true
+                elseif picker.Mode=="Hold" then picker.State=false
+                elseif picker.Mode=="Toggle" then
+                    if type(self.settings[feature])=="boolean" then picker.State=self.settings[feature]
+                    else picker.State=false end
+                end
+            end
+        end
+        if self.library and type(self.library.UpdateKeybindFrame)=="function" then pcall(self.library.UpdateKeybindFrame,self.library) end
     end
     function R:deleteProfile(name)
         local fs=self.configFS
@@ -13562,6 +13630,7 @@ return function(R, MakeLibrary, InstallStatus)
     local tabs={}
     for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","载具","攻击","自动化","动画","设置"}) do tabs[name]=window:AddTab(name) end
     local syncing=false
+    R.keybindPickers={}
     local profileInputError
     local function applyKeybindPanel()
         local frame=library.KeybindFrame
@@ -13594,7 +13663,7 @@ return function(R, MakeLibrary, InstallStatus)
     local function toggle(box,key,label)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
         if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot") and type(object.AddKeyPicker)=="function" then
-            object:AddKeyPicker("P832_"..key.."Key",{
+            local picker=object:AddKeyPicker("P832_"..key.."Key",{
                 Default=(key=="trigger") and "Q" or "None",
                 Mode="Toggle",
                 Modes={"Toggle"},
@@ -13602,6 +13671,7 @@ return function(R, MakeLibrary, InstallStatus)
                 Text=label,
                 NoUI=false,
             })
+            R.keybindPickers[key]=picker
         end
         return object
     end
@@ -13913,7 +13983,7 @@ return function(R, MakeLibrary, InstallStatus)
     button(left,"刷新配置列表",function()profileAction("list")end)
     button(left,"删除当前命名配置",function()profileAction("delete","已删除")end)
     local profileLabel=left:AddLabel("配置尚未保存",true)
-    left:AddLabel("支持中文名称；读取后恢复所有开关、参数与路线。默认配置可读取旧版文件。",true)
+    left:AddLabel("支持中文名称；读取后恢复所有开关、参数、快捷键与路线。默认配置可读取旧版文件。",true)
     button(left,"重新读取失败模块",function()
         for key,request in pairs(R.requests) do if request.Done and not R.modules[key] then R.requests[key]=nil;R:module(key) end end
     end)
@@ -13964,7 +14034,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.1-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.2-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14322,14 +14392,21 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 R.pruneAt=now+2
                 for thread in pairs(R.nativeTasks) do if coroutine.status(thread)=="dead" then R.nativeTasks[thread]=nil end end
             end
-            if R.pendingControls then
+            if R.pendingControls or R.pendingKeybinds then
                 local pending=R.pendingControls;R.pendingControls=nil
+                local pendingKeybinds=R.pendingKeybinds;R.pendingKeybinds=nil
                 R.queue.spawn(function()
-                    for name,value in pairs(pending) do
-                        -- A newer user edit wins over an older queued paint.
-                        if R.controls[name] and R.settings[name]==value then
-                            local ok,message=pcall(R.controls[name].SetValue,R.controls[name],value)
-                            if not ok then R:issue("UI/control/"..name,message) end
+                    if pendingKeybinds then
+                        local ok,message=pcall(R.applyKeybinds,R,pendingKeybinds)
+                        if not ok then R:issue("UI/keybind",message) end
+                    end
+                    if pending then
+                        for name,value in pairs(pending) do
+                            -- A newer user edit wins over an older queued paint.
+                            if R.controls[name] and R.settings[name]==value then
+                                local ok,message=pcall(R.controls[name].SetValue,R.controls[name],value)
+                                if not ok then R:issue("UI/control/"..name,message) end
+                            end
                         end
                     end
                 end)
