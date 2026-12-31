@@ -54,6 +54,17 @@
       "updated_at": "2026-12-31T13:12:46+08:00",
       "sha256": "3020f921b5d4e435e54229cefd267fb087febf74f06ef368d12a9d64164d4491",
       "last_commit": "cca17b390d465a83b23a46056066a41d8fa2dad8"
+    },
+    {
+      "id": "place-83200528182906-zenth",
+      "title": "Place 83200528182906 Zenth (Aether slim UI 版)",
+      "file": "oaaxhxmt.luau",
+      "local_path": "D:\\.AI\\roblox\\hack2\\place-83200528182906-zenth.lua",
+      "version": "1.16.4-zenth",
+      "first_commit": "07b43d1b389a7f0c0c9de054e4ee0a8c3b9c43b3",
+      "updated_at": "2026-12-31T21:44:57+08:00",
+      "sha256": "22d01952e0a64c11be83ad72b8e40a15939c910fb077527798c3406b63985221",
+      "last_commit": "07b43d1b389a7f0c0c9de054e4ee0a8c3b9c43b3"
     }
   ]
 }
