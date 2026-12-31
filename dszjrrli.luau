@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.16.3 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.16.4 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -11910,7 +11910,10 @@ end)()
 local Start = (function()
 return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, InstallMotion, InstallAutomation, InstallSupport, BuildUI, NewUIContext, MakeMeleeSweep, InstallConfiguration, InstallStatus, InstallCharacterControl, InstallAdvanced, environment, InstallMinigames)
     local KEY = "__Place83200528182906Obs"
-    if game.PlaceId ~= 83200528182906 then warn("[832 Obs] PlaceId 不匹配，已停止初始化"); return end
+    -- 允许同体验的多个 Place：主服 83200528182906、困难模式 Pro Servers 108406836722993，以及同 Universe 下的其他子 Place。
+    local PLACE_IDS={[83200528182906]=true,[108406836722993]=true}
+    local UNIVERSE_ID=10772501568
+    if not PLACE_IDS[game.PlaceId] and game.GameId~=UNIVERSE_ID then warn("[832 Obs] PlaceId 不匹配（"..tostring(game.PlaceId).."），已停止初始化"); return end
     local uiContext=NewUIContext()
     local previous = environment[KEY]
     if type(previous) == "table" and type(previous.Unload) == "function" then
@@ -11921,7 +11924,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.3",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.4",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
