@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.6-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.7-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10406,20 +10406,9 @@ return function(R)
     }
     R.animationNameSet={}
     for _,name in ipairs(R.animationNames) do R.animationNameSet[name]=true end
-    R.animationQuick={
-        {Label="挥手",Path="Locomotion/Roblox/Wave",Loop=false},
-        {Label="指向",Path="Locomotion/Roblox/Point",Loop=false},
-        {Label="舞蹈 1",Path="Locomotion/Roblox/Dance 1/1",Loop=true},
-        {Label="舞蹈 2",Path="Locomotion/Roblox/Dance 2/1",Loop=true},
-        {Label="舞蹈 3",Path="Locomotion/Roblox/Dance 3/1",Loop=true},
-        {Label="大笑",Path="Locomotion/Roblox/Laugh",Loop=false},
-        {Label="欢呼",Path="Locomotion/Roblox/Cheer",Loop=false},
-        {Label="坐下",Path="Locomotion/Roblox/Sit",Loop=true},
-        {Label="失败动作",Path="Locomotion/Roblox/Click To Move Failure",Loop=false},
-        {Label="踩踏",Path="Fists/Stomp",Loop=false},
-        {Label="燃烧",Path="Status/Burning",Loop=true},
-        {Label="复活",Path="Medkit/Revive",Loop=false},
-    }
+    R.animationCustomJoints={"Waist","Neck","LeftShoulder","RightShoulder","LeftElbow","RightElbow","LeftWrist","RightWrist","LeftHip","RightHip","LeftKnee","RightKnee","LeftAnkle","RightAnkle","Root"}
+    R.animationCustomJointSet={}
+    for _,name in ipairs(R.animationCustomJoints) do R.animationCustomJointSet[name]=true end
     local function readClientAnimator(character)
         local candidates={}
         local ok,value=pcall(function() return _G and rawget(_G,"ClientAnimator") end)
@@ -10655,6 +10644,7 @@ return function(R)
         self.animationWaitPath=nil
         self.animationPlayRetryAt=nil
         stopAnimationRecords(self,0.05)
+        if self.stopCustomAnimation then pcall(self.stopCustomAnimation,self) end
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         if self.settings.animationPlay or self.settings.animationPause then
             self.settings.animationPlay=false;self.settings.animationPause=false
@@ -10667,9 +10657,247 @@ return function(R)
         self.animationWaitPath=nil
         self.animationPlayRetryAt=nil
         stopAnimationRecords(self,fade)
+        if self.stopCustomAnimation then pcall(self.stopCustomAnimation,self) end
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         self.status.Animation=nil
     end
+
+    local function parseCustomKeyframes(raw)
+        local entries={}
+        if type(raw)~="string" or raw=="" then return entries end
+        for item in string.gmatch(raw,"[^;]+") do
+            local joint,time,x,y,z=string.match(item,"^%s*([%a_]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*$")
+            local name=joint and R.animationCustomJointSet[joint] and joint
+            if name then
+                local tv,xv,yv,zv=tonumber(time),tonumber(x),tonumber(y),tonumber(z)
+                if tv and xv and yv and zv and tv==tv and xv==xv and yv==yv and zv==zv then
+                    entries[#entries+1]={Joint=name,Time=math.clamp(tv,0,100),X=math.clamp(xv,-180,180),Y=math.clamp(yv,-180,180),Z=math.clamp(zv,-180,180)}
+                end
+                if #entries>=120 then break end
+            end
+        end
+        table.sort(entries,function(a,b)
+            if a.Joint==b.Joint then return a.Time<b.Time end
+            return a.Joint<b.Joint
+        end)
+        return entries
+    end
+    local function serializeCustomKeyframes(entries)
+        local parts={}
+        for _,entry in ipairs(entries or {}) do
+            parts[#parts+1]=string.format("%s,%.2f,%.1f,%.1f,%.1f",entry.Joint,entry.Time,entry.X,entry.Y,entry.Z)
+        end
+        return table.concat(parts,";")
+    end
+    function R:customAnimationKeyframes()
+        local raw=self.settings.customAnimationData
+        if self.customAnimationCache and self.customAnimationCache.Raw==raw then return self.customAnimationCache.List end
+        local entries=parseCustomKeyframes(raw)
+        local grouped={}
+        for _,entry in ipairs(entries) do
+            local list=grouped[entry.Joint]
+            if not list then list={};grouped[entry.Joint]=list end
+            list[#list+1]=entry
+        end
+        local cache={Raw=raw,List=entries,Grouped=grouped}
+        self.customAnimationCache=cache
+        return entries
+    end
+    function R:writeCustomKeyframe()
+        local joint=type(self.settings.customAnimJoint)=="string" and self.settings.customAnimJoint or "Waist"
+        if not R.animationCustomJointSet[joint] then error("未知关节："..tostring(joint),0) end
+        local time=math.clamp(tonumber(self.settings.customAnimTime) or 0,0,100)
+        local x=math.clamp(tonumber(self.settings.customAnimRotX) or 0,-180,180)
+        local y=math.clamp(tonumber(self.settings.customAnimRotY) or 0,-180,180)
+        local z=math.clamp(tonumber(self.settings.customAnimRotZ) or 0,-180,180)
+        local entries={}
+        for _,entry in ipairs(self:customAnimationKeyframes()) do entries[#entries+1]={Joint=entry.Joint,Time=entry.Time,X=entry.X,Y=entry.Y,Z=entry.Z} end
+        local replaced=false
+        for _,entry in ipairs(entries) do
+            if entry.Joint==joint and math.abs(entry.Time-time)<0.5 then
+                entry.Time=time;entry.X=x;entry.Y=y;entry.Z=z;replaced=true;break
+            end
+        end
+        if not replaced then
+            if #entries>=120 then error("自定义动画关键帧已达上限（120 条）",0) end
+            entries[#entries+1]={Joint=joint,Time=time,X=x,Y=y,Z=z}
+        end
+        table.sort(entries,function(a,b)
+            if a.Joint==b.Joint then return a.Time<b.Time end
+            return a.Joint<b.Joint
+        end)
+        local raw=serializeCustomKeyframes(entries)
+        assert(#raw<=8192,"自定义动画数据过长")
+        self:Set("customAnimationData",raw)
+        self.settings.customAnimPreview=true;self.pendingControls=self.pendingControls or {};self.pendingControls.customAnimPreview=true
+        self:syncCustomAnimation(true)
+        return #entries
+    end
+    function R:clearCustomKeyframes()
+        self:Set("customAnimationData","")
+        self:stopCustomAnimation()
+        return 0
+    end
+    local function sampleCustomJoint(list,time)
+        if not list or #list==0 then return nil end
+        local first=list[1]
+        if time<=first.Time then return first.X,first.Y,first.Z end
+        local last=list[#list]
+        if time>=last.Time then return last.X,last.Y,last.Z end
+        for i=1,#list-1 do
+            local a,b=list[i],list[i+1]
+            if time>=a.Time and time<=b.Time then
+                local span=b.Time-a.Time
+                local alpha=span>1e-6 and (time-a.Time)/span or 0
+                return a.X+(b.X-a.X)*alpha,a.Y+(b.Y-a.Y)*alpha,a.Z+(b.Z-a.Z)*alpha
+            end
+        end
+        return last.X,last.Y,last.Z
+    end
+    local function findCharacterJoint(character,name)
+        if not character then return nil end
+        local ok,value=pcall(function() return character:FindFirstChild(name,true) end)
+        if not ok or not value then return nil end
+        local okType,isJoint=pcall(function()
+            if type(value.IsA)~="function" then return true end
+            return value:IsA("Motor6D") or value:IsA("AnimationConstraint") or value:IsA("Bone")
+        end)
+        if okType then return isJoint and value or nil end
+        return value
+    end
+    function R:stopCustomAnimation(keepFlags)
+        self.customAnimSampleTime=nil
+        self.customAnimLastAt=nil
+        self.customAnimPlaying=false
+        self.customAnimActive=false
+        if self.customAnimConnection then
+            pcall(function() self.customAnimConnection:Disconnect() end)
+            self.customAnimConnection=nil
+        end
+        self.customAnimCharacter=nil
+        self.customAnimJoints=nil
+        if not keepFlags then
+            if self.settings.customAnimPlay or self.settings.customAnimPreview then
+                self.settings.customAnimPlay=false;self.settings.customAnimPreview=false
+                self.pendingControls=self.pendingControls or {}
+                self.pendingControls.customAnimPlay=false;self.pendingControls.customAnimPreview=false
+            end
+        end
+        self.status.CustomAnimation=nil
+    end
+    function R:ensureCustomAnimation(character)
+        if not character then return false end
+        local moduleValue=self:module("CustomAnimation")
+        if type(moduleValue)~="table" or type(moduleValue.AddModifier)~="function" then
+            self.status.CustomAnimation="等待 CustomAnimation 模块"
+            return false
+        end
+        if self.customAnimConnection and self.customAnimCharacter==character then return true end
+        if self.customAnimConnection then
+            pcall(function() self.customAnimConnection:Disconnect() end)
+            self.customAnimConnection=nil
+        end
+        local joints={}
+        for _,name in ipairs(R.animationCustomJoints) do
+            local joint=findCharacterJoint(character,name)
+            if joint then joints[name]=joint end
+        end
+        self.customAnimJoints=joints
+        self.customAnimCharacter=character
+        local ok,connection=pcall(moduleValue.AddModifier,character,300,function(rig,pose)
+            if not self.customAnimActive then return end
+            local time=self.customAnimSampleTime or 0
+            local duration=math.clamp(tonumber(self.settings.customAnimDuration) or 2,0.5,10)
+            local percent=math.clamp(time/duration*100,0,100)
+            if not self.customAnimationCache or self.customAnimationCache.Raw~=self.settings.customAnimationData then self:customAnimationKeyframes() end
+            local cache=self.customAnimationCache
+            local grouped=(cache and cache.Grouped) or {}
+            for name,list in pairs(grouped) do
+                local joint=joints[name]
+                local index=joint and rig and rig.Index and rig.Index[joint]
+                if index then
+                    local rx,ry,rz=sampleCustomJoint(list,percent)
+                    if rx then
+                        local base=CFrame.identity
+                        local okC0,c0=pcall(function() return joint.C0 end)
+                        if okC0 and typeof(c0)=="CFrame" and typeof(c0.Rotation)=="CFrame" then base=c0.Rotation end
+                        local delta=base:Inverse()*CFrame.Angles(math.rad(rx),math.rad(ry),math.rad(rz))*base
+                        pose[index]=(pose[index] or CFrame.identity)*delta
+                    end
+                end
+            end
+        end)
+        if not ok or not connection then
+            self.status.CustomAnimation="自定义动画修改器创建失败："..tostring(connection)
+            self.customAnimCharacter=nil;self.customAnimJoints=nil
+            return false
+        end
+        if connection.Connected==false then
+            pcall(function() connection:Disconnect() end)
+            self.status.CustomAnimation="等待角色骨骼 Rig 就绪"
+            self.customAnimCharacter=nil;self.customAnimJoints=nil
+            return false
+        end
+        self.customAnimConnection=connection
+        return true
+    end
+    function R:syncCustomAnimation(force)
+        local character=self.Player and self.Player.Character
+        local playing=self.settings.customAnimPlay==true
+        local preview=self.settings.customAnimPreview==true
+        if not playing and not preview then
+            if self.customAnimConnection or self.customAnimActive or self.customAnimPlaying then self:stopCustomAnimation(true) end
+            return
+        end
+        if not character or not character.Parent then
+            self.customAnimActive=false
+            self.status.CustomAnimation="等待角色"
+            return
+        end
+        if not self:ensureCustomAnimation(character) then self.customAnimActive=false;return end
+        self.customAnimActive=true
+        local duration=math.clamp(tonumber(self.settings.customAnimDuration) or 2,0.5,10)
+        local speed=math.clamp(tonumber(self.settings.customAnimSpeed) or 1,0.25,3)
+        local now=os.clock()
+        if playing then
+            if not self.customAnimPlaying then
+                self.customAnimPlaying=true
+                self.customAnimTime=0
+                self.customAnimLastAt=now
+            end
+            local dt=math.max(0,math.min(now-(self.customAnimLastAt or now),0.25))
+            self.customAnimLastAt=now
+            self.customAnimTime=(self.customAnimTime or 0)+dt*speed
+            if self.customAnimTime>=duration then
+                if self.settings.customAnimLoop then
+                    self.customAnimTime=self.customAnimTime%duration
+                else
+                    self.customAnimTime=duration
+                    self.settings.customAnimPlay=false
+                    self.pendingControls=self.pendingControls or {}
+                    self.pendingControls.customAnimPlay=false
+                    self.customAnimPlaying=false
+                end
+            end
+            self.customAnimSampleTime=self.customAnimTime
+            local keyCount=#self:customAnimationKeyframes()
+            self.status.CustomAnimation=string.format("播放自定义动画 · %.1fs / %.1fs · %d 关键帧",self.customAnimTime,duration,keyCount)
+        else
+            self.customAnimPlaying=false
+            self.customAnimLastAt=nil
+            self.customAnimSampleTime=math.clamp(tonumber(self.settings.customAnimTime) or 0,0,100)/100*duration
+            local keyCount=#self:customAnimationKeyframes()
+            self.status.CustomAnimation=string.format("预览关键帧 · %.1fs · %d 关键帧",self.customAnimSampleTime,keyCount)
+        end
+    end
+    R:every("motion/customAnim",0.016,function()
+        local ok,message=pcall(R.syncCustomAnimation,R)
+        if not ok then
+            pcall(R.stopCustomAnimation,R)
+            R:off("customAnimPlay",message)
+            R:off("customAnimPreview",message,true)
+        end
+    end,{"customAnimPlay","customAnimPreview","customAnimationData","customAnimTime","customAnimDuration","customAnimSpeed","customAnimLoop"})
     function R:playAnimation(path,override,soft)
         path=path or self.settings.animationName
         assert(type(path)=="string" and self.animationNameSet[path],"未知动画："..tostring(path))
@@ -10913,6 +11141,22 @@ return function(R)
             self:syncAnimation()
         elseif name=="animationPause" or name=="fixedAnimation" or name=="animationFixedTime" or name=="animationSpeed" then
             self:applyAnimationState()
+        elseif name=="customAnimationData" then
+            self.customAnimationCache=nil
+            if self.settings.customAnimPlay or self.settings.customAnimPreview then self:syncCustomAnimation(true) end
+        elseif name=="customAnimPlay" or name=="customAnimPreview" then
+            if name=="customAnimPlay" and value then
+                self.settings.customAnimPreview=false
+                self.pendingControls=self.pendingControls or {}
+                self.pendingControls.customAnimPreview=false
+                self.customAnimPlaying=false
+            elseif name=="customAnimPlay" and not value then
+                self.customAnimPlaying=false
+                self.customAnimLastAt=nil
+            end
+            self:syncCustomAnimation(true)
+        elseif name=="customAnimTime" or name=="customAnimDuration" or name=="customAnimSpeed" or name=="customAnimLoop" then
+            if self.settings.customAnimPlay or self.settings.customAnimPreview then self:syncCustomAnimation(true) end
         elseif name=="orientation" then
             if value then
                 local ok,message=pcall(self.updateOrientation,self)
@@ -11735,7 +11979,8 @@ return function(R,api)
                     local limits=self.limits and self.limits[key]
                     if limits then candidate=math.clamp(candidate,limits[1],limits[2]) end
                 elseif type(candidate)=="string" then
-                    assert(#candidate<=160,"配置文本过长："..key)
+                    if key=="customAnimationData" then assert(#candidate<=8192,"配置文本过长："..key)
+                    else assert(#candidate<=160,"配置文本过长："..key) end
                     local values=self.values and self.values[key]
                     if values then assert(table.find(values,candidate),"配置选项无效："..key) end
                 end
@@ -14192,14 +14437,29 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("“动画暂停”停在当前帧。“固定动画”开启后按 0~100 调动画进度并停住（0%=开头，100%=结尾）；关闭后从该位置按播放速度继续。",true)
     left:AddLabel("通过游戏原生 AnimationManager 播放 CustomAnimation 动画库；关闭 / 卸载 / 重生会停止脚本播放的动画。",true)
     left:AddLabel("仅本地播放不向服务器同步；关闭后动画可能对其他玩家可见并受服务器校验。",true)
-    right=tabs["动画"]:AddRightGroupbox("快捷动作")
-    for _,item in ipairs(R.animationQuick or {}) do
-        button(right,item.Label,function()
-            R:playAnimation(item.Path,{loop=item.Loop})
-            library:Notify("播放："..item.Label,3)
-        end)
-    end
-    right:AddLabel("快捷动作使用上方速度、淡入与优先级；循环动作持续播放直到停止。",true)
+    right=tabs["动画"]:AddRightGroupbox("自定义动画")
+    right:AddLabel("用游戏 CustomAnimation.AddModifier 本地叠加自定义姿态，不创建轨道、不向服务器同步。",true)
+    dropdown(right,"customAnimJoint","编辑关节",R.animationCustomJoints or {"Waist"})
+    slider(right,"customAnimTime","关键帧时间点（0~100）",0,100,0)
+    slider(right,"customAnimRotX","X 角度",-180,180,0)
+    slider(right,"customAnimRotY","Y 角度",-180,180,0)
+    slider(right,"customAnimRotZ","Z 角度",-180,180,0)
+    button(right,"写入关键帧并预览",function()
+        local count=R:writeCustomKeyframe()
+        library:Notify("已写入关键帧（共 "..tostring(count).." 条）",3)
+    end)
+    slider(right,"customAnimDuration","自定义动画时长（秒）",0.5,10,1)
+    slider(right,"customAnimSpeed","自定义动画速度倍率",0.25,3,2)
+    toggle(right,"customAnimLoop","循环播放自定义动画")
+    toggle(right,"customAnimPreview","预览当前时间点")
+    toggle(right,"customAnimPlay","播放自定义动画")
+    button(right,"清空关键帧",function()
+        R:clearCustomKeyframes()
+        library:Notify("已清空自定义动画关键帧",3)
+    end)
+    text(right,"customAnimationData","动画数据（关节,时间%,X,Y,Z；分号分隔）")
+    right:AddLabel("关键帧按关节角度线性插值，时间点 0~100 对应 0%~100% 时长；最多 120 条，配置会随档案保存。",true)
+    right:AddLabel("播放/预览只作用于本机角色；停止全部脚本动画、关闭开关、重生或卸载会断开修改器并恢复游戏动画。",true)
     left=tabs["设置"]:AddLeftGroupbox("状态与配置")
     local statusLabel=left:AddLabel("正在读取游戏模块",true)
     text(left,"profileName","配置名称")
@@ -14300,7 +14560,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.6-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.7-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14313,6 +14573,9 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
+            customAnimationData="Waist,0,0,0,0;Waist,50,0,25,0;Waist,100,0,0,0;LeftShoulder,0,0,0,0;LeftShoulder,25,0,0,-70;LeftShoulder,50,0,0,-110;LeftShoulder,75,0,0,-70;LeftShoulder,100,0,0,0;LeftElbow,0,0,0,0;LeftElbow,25,0,0,-35;LeftElbow,50,0,0,-45;LeftElbow,75,0,0,-35;LeftElbow,100,0,0,0",
+            customAnimJoint="Waist",customAnimTime=50,customAnimRotX=0,customAnimRotY=0,customAnimRotZ=0,
+            customAnimDuration=2,customAnimSpeed=1,customAnimLoop=true,customAnimPreview=false,customAnimPlay=false,
             orientation=false,orientationAngle=0,orientationMode="玩家本地视角",
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
@@ -14334,7 +14597,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.status.UIContext=uiContext.mode
     local paths={Action="Client/ActionHandler",Aim="Client/Aim",AimProvider="Gameplay/Aim/AimProvider",Guns="Client/Guns",GunDefs="Gameplay/Weapons/Guns",GunPresentation="Gameplay/Weapons/GunPresentation",
         Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",
-        AnimationManager="Gameplay/AnimationManager",
+        AnimationManager="Gameplay/AnimationManager",CustomAnimation="Gameplay/CustomAnimation",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
         Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",
@@ -14453,7 +14716,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             local limits=self.limits and self.limits[name]
             if limits then value=math.clamp(value,limits[1],limits[2]) end
         elseif type(value)=="string" then
-            assert(#value<=160,"配置文本过长")
+            if name=="customAnimationData" then assert(#value<=8192,"自定义动画数据过长")
+            else assert(#value<=160,"配置文本过长") end
             local values=self.values and self.values[name]
             if values then assert(table.find(values,value),"未知选项："..name) end
         end
