@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.16.6-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.16.7-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -6813,7 +6813,7 @@ return function(__mount, __scheduler, __canToggle, __capture)
     function compat:CreateWindow(cfg)
         cfg = type(cfg) == "table" and cfg or {}
         local window = Lib:CreateWindow({
-            Title = cfg.Title or "83200528182906 · Zenth",
+            Title = cfg.Title or "超级",
             Subtitle = cfg.Footer or "",
             Icon = "layout-grid",
             ToggleKey = self.ToggleKeybind or Enum.KeyCode.RightShift,
@@ -13356,7 +13356,7 @@ return function(R, MakeLibrary, InstallStatus)
     local library=MakeLibrary(function(gui) R:mount(gui) end,R.queue,function() return R.focused and R.running end,function(value) R.library=value end)
     R.library=library
     library.ToggleKeybind=Enum.KeyCode.RightShift
-    local window=library:CreateWindow({Title="83200528182906 · Zenth",Footer="v"..R.version.." · RightShift 菜单 / F8 停止 / End 卸载",Center=true,AutoShow=true,Resizable=true})
+    local window=library:CreateWindow({Title="超级",Footer="v"..R.version.." · RightShift 菜单 / F8 停止 / End 卸载",Center=true,AutoShow=true,Resizable=true})
     local tabs={}
     for _,name in ipairs({"视觉","瞄准","枪械","移动与能力","载具","攻击","自动化","动画","设置"}) do tabs[name]=window:AddTab(name) end
     local syncing=false
@@ -13757,7 +13757,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.6-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.7-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
