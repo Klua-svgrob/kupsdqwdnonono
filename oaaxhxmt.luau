@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.16.4-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.16.5-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -8344,9 +8344,13 @@ return function(R)
         self.roundCache={Model=entry.Model,Gun=gun,Origin=origin,At=now,Offset=aim-raw}
         return aim
     end
-    function R:predictPoint(entry,part,gun)
+    -- originOverride lets silent "改子弹" re-solve the aim point at the fire
+    -- instant from the real packet origin O instead of the cached muzzle.
+    -- ignoreTeleport forces the full-flight lead model for a bullet that really
+    -- flies (改子弹), even if the fast-forward teleport option is also enabled.
+    function R:predictPoint(entry,part,gun,originOverride,ignoreTeleport)
         local raw=part.Position
-        local origin=self:aimOrigin(gun)
+        local origin=C.vector(originOverride) and originOverride or self:aimOrigin(gun)
         if not origin then return raw end
         local velocity,acceleration=self:targetMotion(entry,part)
         if gun.Round then
@@ -8362,7 +8366,7 @@ return function(R)
         local maxFlight=maxRange and maxRange/speed or nil
         local point=raw
         local flight
-        if self.settings.bulletTeleport and bulletTeleportable(gun) then
+        if not ignoreTeleport and self.settings.bulletTeleport and bulletTeleportable(gun) then
             -- The claim resolves on the next heartbeat against the pose rendered now;
             -- only the aim-tick / claim-frame delay needs a lead, not the bullet flight.
             point=raw+velocity*TELEPORT_LEAD+acceleration*(TELEPORT_LEAD*TELEPORT_LEAD*0.5)
@@ -9633,7 +9637,20 @@ return function(R)
         if self.settings.silentMode~="改子弹" or self:blocked() then return nil end
         if not C.vector(origin) then return nil end
         local target=self:silentLockTarget()
-        local point=target and C.vector(target.Point) and target.Point
+        if not target then return nil end
+        local point=C.vector(target.Point) and target.Point or nil
+        local gun=self:gunDefinition()
+        local part=target.Part
+        if C.vector(origin) and gun and self.settings.prediction then
+            local aimPart=(part and C.vector(part.Position)) and part or (C.vector(point) and {Position=point} or nil)
+            if aimPart then
+                -- Re-solve movement lead + bullet drop at the actual fire origin O
+                -- on the live aim-part pose, so the prediction switch also works
+                -- in "改子弹" mode (no AimProvider hook / no cached aim tick).
+                local partOk,value=pcall(self.predictPoint,self,target,aimPart,gun,origin,true)
+                if partOk and C.vector(value) then point=value end
+            end
+        end
         if not point then return nil end
         local delta=point-origin
         if delta.Magnitude<0.5 then return nil end
@@ -13461,7 +13478,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.4-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.5-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
