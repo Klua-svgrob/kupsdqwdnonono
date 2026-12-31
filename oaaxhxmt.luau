@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.5-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.6-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10461,6 +10461,92 @@ return function(R)
         if type(companions)=="table" then for _,value in ipairs(companions) do add(value) end end
         return list
     end
+    local function animationTrackList(record)
+        if type(record)~="table" then return {} end
+        local list=record.Tracks
+        if type(list)~="table" or #list==0 then list={record.Track} end
+        return list
+    end
+    local function markAnimationTracks(self,tracks)
+        self.animationOwnedTracks=self.animationOwnedTracks or {}
+        for _,track in ipairs(tracks or {}) do if track then self.animationOwnedTracks[track]=true end end
+    end
+    local function isLocalVisualTrack(track)
+        local ok,options=pcall(function() return track.RuntimeOptions end)
+        return ok and type(options)=="table" and (options.Origin=="LocalVisual" or options.NoReplicate==true)
+    end
+    local function destroyAnimationTrack(manager,track)
+        if not track then return end
+        pcall(function() if type(track.Destroy)=="function" then track:Destroy() end end)
+        if manager and not manager._Destroyed then
+            pcall(function()
+                if type(manager.LocalTracks)=="table" then manager.LocalTracks[track]=nil end
+                if type(manager.TrackPaths)=="table" then manager.TrackPaths[track]=nil end
+                if type(manager.PlaybackByTrack)=="table" then manager.PlaybackByTrack[track]=nil end
+            end)
+        end
+    end
+    local function animationTrackIdle(track)
+        local ok,playing=pcall(function() return track.IsPlaying end)
+        return ok and playing==false
+    end
+    local function activeAnimationTracks(self)
+        local active={}
+        for _,record in ipairs(self.animationTracks or {}) do
+            if not record.Retired then
+                for _,track in ipairs(animationTrackList(record)) do if track then active[track]=true end end
+            end
+        end
+        return active
+    end
+    local function reclaimAnimationTracks(self,manager)
+        if not manager or manager._Destroyed then return 0 end
+        local owned=self.animationOwnedTracks or {}
+        local active=activeAnimationTracks(self)
+        local candidates={}
+        local okTracks,localTracks=pcall(function() return manager.LocalTracks end)
+        if okTracks and type(localTracks)=="table" then
+            for track in pairs(localTracks) do
+                if track and not active[track] and (owned[track] or isLocalVisualTrack(track)) then candidates[#candidates+1]=track end
+            end
+        end
+        for track in pairs(owned) do
+            if track and not active[track] then candidates[#candidates+1]=track end
+        end
+        local destroyed,seen=0,{}
+        for _,track in ipairs(candidates) do
+            if not seen[track] then
+                seen[track]=true
+                if animationTrackIdle(track) then
+                    owned[track]=nil
+                    destroyAnimationTrack(manager,track)
+                    destroyed+=1
+                end
+            end
+        end
+        return destroyed
+    end
+    local function retireAnimationRecord(self,record,fade)
+        if type(record)~="table" or record.Retired then return end
+        record.Retired=true
+        local manager=record.Manager
+        if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
+        local tracks=animationTrackList(record)
+        local delay=math.max(tonumber(fade) or 0.1,0)+0.15
+        local function release()
+            local owned=self.animationOwnedTracks
+            for _,track in ipairs(tracks) do
+                if owned then owned[track]=nil end
+                destroyAnimationTrack(manager,track)
+            end
+        end
+        local scheduled=false
+        if type(task)=="table" and type(task.delay)=="function" then
+            local ok,thread=pcall(task.delay,delay,release)
+            if ok then scheduled=true;if thread and self.nativeTasks then self.nativeTasks[thread]=true end end
+        end
+        if not scheduled then release() end
+    end
     local function animationTrackPlaying(track)
         if not track then return false end
         local ok,playing=pcall(function() return track.IsPlaying end)
@@ -10469,10 +10555,7 @@ return function(R)
     local function stopAnimationRecords(self,fade)
         local records=self.animationTracks or {}
         self.animationTracks={}
-        for _,record in ipairs(records) do
-            local manager=record.Manager
-            if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
-        end
+        for _,record in ipairs(records) do retireAnimationRecord(self,record,fade or 0.1) end
     end
     function R:animationTrackSpeed()
         if self.settings.fixedAnimation or self.settings.animationPause then return 0 end
@@ -10484,7 +10567,11 @@ return function(R)
     function R:refreshAnimationStatus()
         local records=self.animationTracks or {}
         if #records==0 then
-            self.status.Animation=self.settings.animationPlay and "等待播放" or nil
+            if self.settings.animationPlay then
+                self.status.Animation=self.animationWaitPath and ("等待动画资源："..tostring(self.animationWaitPath)) or "等待播放"
+            else
+                self.status.Animation=nil
+            end
             return
         end
         local record=records[#records]
@@ -10526,15 +10613,20 @@ return function(R)
             Looped=loop,Priority=record.Priority or self.settings.animationPriority or "Action4",Reusable=loop,
         }
         if record.LocalOnly then opts.NoReplicate=true;opts.Origin="LocalVisual" end
-        pcall(manager.StopTrack,manager,record.Track,0)
+        retireAnimationRecord(self,record,0)
         local ok,track,companion,companions=pcall(manager.Play,manager,record.Path,opts)
+        if ok and not track then
+            if reclaimAnimationTracks(self,manager)>0 then ok,track,companion,companions=pcall(manager.Play,manager,record.Path,opts) end
+        end
         if not ok or not track then
             self.animationPlayPath=nil
+            self.animationWaitPath=record.Path
             return false
         end
         if position and position>0 then pcall(function() track.TimePosition=position end) end
         local nextRecord={Manager=manager,Track=track,Tracks=collectAnimationTracks(track,companion,companions),Path=record.Path,At=record.At,
             FadeTime=opts.FadeTime,Speed=opts.Speed,Looped=loop,Priority=opts.Priority,LocalOnly=record.LocalOnly}
+        markAnimationTracks(self,nextRecord.Tracks)
         local replaced=false
         for i,value in ipairs(self.animationTracks or {}) do
             if value==record then self.animationTracks[i]=nextRecord;replaced=true;break end
@@ -10546,17 +10638,23 @@ return function(R)
         local records=self.animationTracks or {}
         local keep={}
         for _,record in ipairs(records) do
-            if record.Path==path then
-                local manager=record.Manager
-                if manager and not manager._Destroyed then pcall(manager.StopTrack,manager,record.Track,fade or 0.1) end
+            if record.Path==path then retireAnimationRecord(self,record,fade or 0.1)
             else keep[#keep+1]=record end
         end
         self.animationTracks=keep
-        if #keep==0 then self.status.Animation=self.settings.animationPlay and "等待播放" or nil end
+        if #keep==0 then
+            if self.settings.animationPlay then
+                self.status.Animation=self.animationWaitPath and ("等待动画资源："..tostring(self.animationWaitPath)) or "等待播放"
+            else
+                self.status.Animation=nil
+            end
+        end
     end
     function R:animationReset()
         self.animationPlayPath=nil
-        self.animationTracks={}
+        self.animationWaitPath=nil
+        self.animationPlayRetryAt=nil
+        stopAnimationRecords(self,0.05)
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         if self.settings.animationPlay or self.settings.animationPause then
             self.settings.animationPlay=false;self.settings.animationPause=false
@@ -10566,11 +10664,13 @@ return function(R)
     end
     function R:stopAllAnimations(fade)
         self.animationPlayPath=nil
+        self.animationWaitPath=nil
+        self.animationPlayRetryAt=nil
         stopAnimationRecords(self,fade)
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         self.status.Animation=nil
     end
-    function R:playAnimation(path,override)
+    function R:playAnimation(path,override,soft)
         path=path or self.settings.animationName
         assert(type(path)=="string" and self.animationNameSet[path],"未知动画："..tostring(path))
         local options=override or {}
@@ -10587,11 +10687,23 @@ return function(R)
         }
         if localOnly then opts.NoReplicate=true;opts.Origin="LocalVisual" end
         self:stopAnimation(path,0.05)
+        reclaimAnimationTracks(self,manager)
         local ok,track,companion,companions=pcall(manager.Play,manager,path,opts)
-        if not ok or not track then error("动画播放失败："..path.."（"..tostring(track).."）") end
+        if ok and not track then
+            if reclaimAnimationTracks(self,manager)>0 then ok,track,companion,companions=pcall(manager.Play,manager,path,opts) end
+        end
+        if not ok or not track then
+            if soft then return nil end
+            local reason=ok and "动画轨道未就绪或轨道容量已满" or tostring(track)
+            error("动画播放失败："..path.."（"..reason.."）")
+        end
         self.animationTracks=self.animationTracks or {}
-        table.insert(self.animationTracks,{Manager=manager,Track=track,Tracks=collectAnimationTracks(track,companion,companions),Path=path,At=os.clock(),
-            FadeTime=opts.FadeTime,Speed=opts.Speed,Looped=opts.Looped,Priority=opts.Priority,LocalOnly=localOnly==true})
+        local record={Manager=manager,Track=track,Tracks=collectAnimationTracks(track,companion,companions),Path=path,At=os.clock(),
+            FadeTime=opts.FadeTime,Speed=opts.Speed,Looped=opts.Looped,Priority=opts.Priority,LocalOnly=localOnly==true}
+        markAnimationTracks(self,record.Tracks)
+        table.insert(self.animationTracks,record)
+        self.animationWaitPath=nil
+        self.animationPlayRetryAt=nil
         self:applyAnimationState()
         return track
     end
@@ -10601,11 +10713,27 @@ return function(R)
             if self.animationPlayPath~=desired then
                 stopAnimationRecords(self,0.05)
                 self.animationPlayPath=desired
-                self:playAnimation(desired)
+                self.animationPlayRetryAt=0
+                self.animationWaitPath=nil
+            end
+            local hasTrack=false
+            for _,record in ipairs(self.animationTracks or {}) do
+                if record.Path==desired and not record.Retired then hasTrack=true;break end
+            end
+            if not hasTrack and os.clock()>=(self.animationPlayRetryAt or 0) then
+                local ok,result=pcall(self.playAnimation,self,desired,nil,true)
+                if not ok then error(result) end
+                if result then
+                    self.animationWaitPath=nil;self.animationPlayRetryAt=nil
+                else
+                    self.animationWaitPath=desired;self.animationPlayRetryAt=os.clock()+1
+                end
             end
         elseif self.animationPlayPath~=nil then
             local previous=self.animationPlayPath
             self.animationPlayPath=nil
+            self.animationWaitPath=nil
+            self.animationPlayRetryAt=nil
             self:stopAnimation(previous,self:animationFadeValue())
         end
         local fade=self:animationFadeValue()
@@ -10777,6 +10905,8 @@ return function(R)
             if name=="animationPlay" and not value then
                 local previous=self.animationPlayPath or self.settings.animationName
                 self.animationPlayPath=nil
+                self.animationWaitPath=nil
+                self.animationPlayRetryAt=nil
                 self:stopAnimation(previous,self:animationFadeValue())
                 return
             end
@@ -14170,7 +14300,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.5-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.6-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
