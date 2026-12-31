@@ -1,4 +1,4 @@
--- Place 83200528182906 · Obs 1.16.1 · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Obs 1.16.2 · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 --[=[
 MIT License
@@ -10357,31 +10357,63 @@ return function(R)
         end
         local character=R:body();if not character then return end
         local clock=now();local esc=state.escape
-        if character:GetAttribute("Choking")~=nil and clock>=esc.nextChokeAt then
-            esc.nextChokeAt=clock+0.15
+        local sent=nil
+
+        -- Cloak 锁喉：原生 TryChokeStruggle 限速 1/(CHOKE.StruggleRate*1.15)=0.14493s，发 Cloak {Choke="Struggle"}。
+        if (character:GetAttribute("Choking")~=nil or typeof(character:GetAttribute("ChokeEscape"))=="number")
+            and clock>=(esc.nextChokeAt or 0) then
+            esc.nextChokeAt=clock+0.145
             netSend("Cloak",{Choke="Struggle"},false)
+            sent="锁喉"
         end
-        if (character:GetAttribute("Grabbed")~=nil or character:GetAttribute("GrabEscape")~=nil) and clock>=esc.nextGrabAt then
-            esc.nextGrabAt=clock+0.12
+
+        -- 祖国人 NeckGrab 颈抓：原生要求受害者带 Grabbed 属性且 GrabEscape 为 number，限速 1/(Rate*1.15)=0.14493s。
+        local grabbed=character:GetAttribute("Grabbed")~=nil
+        local grabEscape=character:GetAttribute("GrabEscape")
+        if grabbed and typeof(grabEscape)=="number" and clock>=(esc.nextGrabAt or 0) then
+            esc.nextGrabAt=clock+0.145
             netSend("NeckGrab",{Action="Struggle"},false)
+            sent="颈抓"
         end
-        if (character:GetAttribute("RopedBy")~=nil or character:GetAttribute("TasedBy")~=nil or character:GetAttribute("RopeStruggle")~=nil or character:GetAttribute("SilkCaught")==true)
-            and clock>=esc.nextRopeAt then
-            esc.nextRopeAt=clock+0.14
-            netSend("RopeFast",{N=2},false)
+
+        -- 蛛网炸弹（SilkBomb）：原生被糊住（SilkCaught==true）时发 SilkBomb {S="Struggle"}，最短间隔 TapInterval*0.75=0.07875s。
+        local caught=character:GetAttribute("SilkCaught")==true
+        if caught then
+            if clock>=(esc.nextWebAt or 0) then
+                esc.nextWebAt=clock+0.08
+                netSend("SilkBomb",{S="Struggle"},false)
+                sent="蛛网炸弹"
+            end
+        else
+            esc.nextWebAt=0
         end
+
+        -- 绳索 / 电击：原生按 0.1s 发送累计连按次数（STRUGGLE.Burst=4），被蛛网糊住时不发 RopeFast。
+        local roped=character:GetAttribute("RopedBy")~=nil
+        local tased=character:GetAttribute("TasedBy")~=nil
+        local ropeStruggle=character:GetAttribute("RopeStruggle")
+        if (roped or tased) and not caught and typeof(ropeStruggle)=="number"
+            and clock>=(esc.nextRopeAt or 0) then
+            esc.nextRopeAt=clock+0.1
+            netSend("RopeFast",{N=4},false)
+            sent="绳索/电击"
+        end
+
+        -- 蛛丝拖拽：SilkTug {Round,Tap} 连按间隔不低于 0.065s；被糊/绳/电击时暂停。
         local round=character:GetAttribute("SilkTowRound")
-        if typeof(round)=="number" and round~=0 and character:GetAttribute("SilkCaught")~=true then
+        if typeof(round)=="number" and round~=0 and not caught and not roped and not tased then
             if esc.silkRound~=round then esc.silkRound=round;esc.silkTaps=0 end
-            if clock>=esc.nextSilkAt then
-                esc.nextSilkAt=clock+0.09
+            if clock>=(esc.nextSilkAt or 0) then
+                esc.nextSilkAt=clock+0.065
                 esc.silkTaps=(esc.silkTaps or 0)+1
-                netSend("SilkTug",{Round=math.abs(tonumber(round) or 0),Tap=esc.silkTaps},false)
+                netSend("SilkTug",{Round=math.abs(round),Tap=esc.silkTaps},false)
+                sent="蛛丝拖拽"
             end
         else
             esc.silkRound=nil;esc.silkTaps=0
         end
-        setStatus("自动挣脱运行中")
+
+        if sent then setStatus("自动挣脱："..sent) end
     end
 
     -- Advanced aim target used by combat's AimProvider wrapper.
@@ -10924,12 +10956,14 @@ return function(R)
         R:advReleaseInputs()
         releaseOwned(nil)
         state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.enterAt=0
+        state.escape={}
         if state.hud then hideHud(false) end
     end
     function R:stopAdvanced()
         R:advReleaseInputs()
         releaseOwned(nil)
         state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.enterAt=0
+        state.escape={}
         state.advAim=nil;R.advAimTarget=nil;R.advAimEnabled=false
         state.serum.busy=false;state.serum.id=nil;state.powerBox.busy=false;state.raid.busy=false
         restoreRigDialHook()
@@ -11830,7 +11864,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Obs] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.1",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.16.2",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
