@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.2-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.3-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -8153,10 +8153,111 @@ return function(R)
         end
         for key in pairs(R.overlays) do if not seen[key] then R:removeOverlay(key) end end
     end,{"esp"})
+    -- FPS boost only switches the local Roblox render quality to the lowest
+    -- explicit (mobile-class) level. It never edits Workspace streaming radius,
+    -- StreamingEnabled or any other load-distance configuration.
+    local function gameQualitySettings()
+        local service=R.Services.UserGameSettings
+        if service then return service end
+        if type(UserSettings)=="function" then
+            local ok,user=pcall(UserSettings)
+            if ok and user then
+                local got,value=pcall(function() return user:GetService("UserGameSettings") end)
+                if not got or not value then got,value=pcall(function() return user.GameSettings end) end
+                if got and value then R.Services.UserGameSettings=value;return value end
+            end
+        end
+        return nil
+    end
+    local function renderQualitySettings()
+        if type(settings)=="function" then
+            local ok,render=pcall(function() return settings().Rendering end)
+            if ok and render then return render end
+        end
+        local ok,service=pcall(function() return game:GetService("RenderSettings") end)
+        if ok and service then return service end
+        return nil
+    end
+    local function captureFpsQuality()
+        local original={}
+        local gs=gameQualitySettings()
+        if gs then
+            local ok,value=pcall(function() return gs.SavedQualityLevel end)
+            if ok then original.Saved=value end
+        end
+        local rs=renderQualitySettings()
+        if rs then
+            local ok,value=pcall(function() return rs.QualityLevel end)
+            if ok then original.Render=value end
+        end
+        return original
+    end
+    function R:applyFpsQuality()
+        if self.fpsQualityActive then return true end
+        local original=captureFpsQuality()
+        local gs=gameQualitySettings()
+        local rs=renderQualitySettings()
+        if not gs and not rs then
+            self.status.FPS="当前执行器不支持修改 Roblox 画质"
+            return false
+        end
+        if original.Saved==nil and original.Render==nil then
+            self.status.FPS="无法读取当前 Roblox 画质，已取消修改"
+            return false
+        end
+        local savedTarget=Enum and Enum.SavedQualitySetting and Enum.SavedQualitySetting.QualityLevel1
+        local renderTarget=Enum and Enum.QualityLevel and Enum.QualityLevel.Level01
+        local applied=false
+        if gs and original.Saved~=nil and savedTarget~=nil then
+            local ok=pcall(function() gs.SavedQualityLevel=savedTarget end)
+            if ok then applied=true end
+        end
+        if rs and original.Render~=nil then
+            local ok=pcall(function() rs.QualityLevel=renderTarget or 1 end)
+            if ok then applied=true end
+        end
+        if not applied then
+            self.status.FPS="Roblox 画质修改被当前执行器拒绝"
+            return false
+        end
+        self.fpsQualityOriginal=original
+        self.fpsQualityActive=true
+        self.status.FPS="画质 Level1（手机档）· 加载距离未改"
+        return true
+    end
+    function R:restoreFpsQuality()
+        local original=self.fpsQualityOriginal
+        self.fpsQualityActive=false
+        self.fpsQualityOriginal=nil
+        if original then
+            local gs=gameQualitySettings()
+            if gs and original.Saved~=nil then pcall(function() gs.SavedQualityLevel=original.Saved end) end
+            local rs=renderQualitySettings()
+            if rs and original.Render~=nil then pcall(function() rs.QualityLevel=original.Render end) end
+        end
+        self.status.FPS=nil
+    end
+    R.stopFpsBoost=function(self) self:restoreFpsQuality() end
+    R:every("world/fpsBoost",0.25,function()
+        if R.settings.fpsBoost then
+            if not R.fpsQualityActive then
+                if not R:applyFpsQuality() then R:off("fpsBoost",R.status.FPS or "FPS 优化不可用") end
+            end
+        elseif R.fpsQualityActive or R.fpsQualityOriginal then
+            R:restoreFpsQuality()
+        end
+    end,{"fpsBoost"})
     local prior=R.onSetting
     R.onSetting=function(self,name,value)
         if prior then prior(self,name,value) end
         if name=="esp" and not value then self:clearESP() end
+        if name=="fpsBoost" then
+            if value then
+                if not self:applyFpsQuality() then self:off("fpsBoost",self.status.FPS or "FPS 优化不可用") end
+            else
+                self:restoreFpsQuality()
+            end
+        end
     end
 end
 
@@ -13712,6 +13813,9 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"threatPanel","显示附近敌人威胁列表")
     slider(right,"threatRange","威胁列表距离",20,300,0)
     right:AddLabel("显示名字 / 距离 / HP / 等级 / 通缉 / 能力 / 队伍 / 状态，最多 6 人。",true)
+    right=tabs["视觉"]:AddRightGroupbox("FPS 优化")
+    toggle(right,"fpsBoost","降低 Roblox 画质提升 FPS")
+    right:AddLabel("开启后降为手机低画质档（QualityLevel1）；不修改流式加载半径与加载距离。关闭、F8 停止或 End 卸载会恢复原画质。",true)
     left=tabs["瞄准"]:AddLeftGroupbox("2 · 静默 / 自瞄")
     toggle(left,"aim","自瞄")
     toggle(left,"silent","静默瞄准")
@@ -14034,7 +14138,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.2-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.3-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14045,7 +14149,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,fistRange=false,fistScale=2,meleeRange=false,meleeScale=2,
             fistSpeed=false,fistInterval=2,fistAction=2,fistRecovery=0.5,
-            profileName="默认",profileChoice="默认",showKeybinds=false,
+            profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
@@ -14265,14 +14369,14 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopFpsBoost"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
