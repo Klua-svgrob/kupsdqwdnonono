@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.10-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.11-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -14264,8 +14264,8 @@ return function(R, MakeLibrary, InstallStatus)
     end
     local function button(box,label,callback)
         box:AddButton({Text=label,Func=function()
-            local ok,message=pcall(callback)
-            if not ok then R:issue(label,message);library:Notify(tostring(message),5) end
+            local ok,message=xpcall(callback,function(err) return tostring(err).."\n"..debug.traceback("",2) end)
+            if not ok then R:issue(label,message);library:Notify((tostring(message):match("^[^\n]*") or tostring(message)),5) end
         end})
     end
     local left=tabs["视觉"]:AddLeftGroupbox("1 · 全目标透视")
@@ -14540,7 +14540,7 @@ return function(R, MakeLibrary, InstallStatus)
         new("UICorner",panel,{CornerRadius=UDim.new(0,14)})
         new("UIStroke",panel,{Color=Color3.fromRGB(92,82,150),Thickness=1.2,Transparency=0.2})
         new("Frame",panel,{BackgroundColor3=ACCENT,BorderSizePixel=0,Position=UDim2.fromOffset(18,15),Size=UDim2.fromOffset(4,20),ZIndex=3})
-        label(panel,{Text="自定义动画编辑器",Position=UDim2.fromOffset(30,10),Size=UDim2.fromOffset(210,30),Font=Enum.Font.GothamBold,TextSize=18,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=3})
+        label(panel,{Text="自定义动画编辑器 · v"..tostring(R.version or ""),Position=UDim2.fromOffset(30,10),Size=UDim2.fromOffset(210,30),Font=Enum.Font.GothamBold,TextSize=18,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=3})
         local statusText=label(panel,{Text="就绪",Position=UDim2.fromOffset(236,12),Size=UDim2.new(1,-290,0,26),Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Right,ZIndex=3})
         local closeButton=new("TextButton",panel,{Text="×",AutoButtonColor=false,BackgroundColor3=Color3.fromRGB(38,32,58),BorderSizePixel=0,Font=Enum.Font.GothamBold,TextSize=22,TextColor3=Color3.fromRGB(220,214,255),Position=UDim2.new(1,-44,0,8),Size=UDim2.fromOffset(32,32),ZIndex=4})
         new("UICorner",closeButton,{CornerRadius=UDim.new(0,9)})
@@ -15156,7 +15156,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.10-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.11-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
