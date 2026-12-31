@@ -1,5 +1,5 @@
 local AsterUI = {
-Version = "4.1.0",
+Version = "4.1.1",
 Windows = {},
 ContainerKind = "unknown",
 Theme = {
@@ -1828,6 +1828,7 @@ if other ~= self and other.SearchPopup and other.SearchPopup.Visible then
 other:CloseSearch()
 end
 end
+self.Visible = true
 self.Main.Visible = true
 self.ConfigMenu.Visible = false
 self.ConfigModal.Visible = false
@@ -2068,9 +2069,13 @@ self:Set("menuToggleKey", keyCode)
 end
 return self
 end
+function Window:IsVisible()
+return not self.Destroyed and self.Visible ~= false
+end
 function Window:SetVisible(visible)
-self.Main.Visible = visible ~= false
-if not self.Main.Visible then
+self.Visible = visible ~= false
+self.Main.Visible = self.Visible
+if not self.Visible then
 self:CloseSearch()
 self:CloseConfigMenu()
 self:_CloseDropdownPopup()
@@ -2148,6 +2153,7 @@ end
 function Window:Destroy()
 if self.Destroyed then return end
 self.Destroyed = true
+self.Visible = false
 for _, connection in ipairs(self.Connections) do
 pcall(function() connection:Disconnect() end)
 end
@@ -2207,6 +2213,7 @@ ConfigOrder = {},
 CurrentConfig = "Default",
 OnConfigChange = options.OnConfigChange,
 Destroyed = false,
+Visible = true,
 FullSize = UDim2.fromOffset(width, height),
 TabSlotWidgets = {},
 TabSlotStrokes = {},
@@ -2791,12 +2798,12 @@ pcall(function() focused = UserInputService:GetFocusedTextBox() end)
 if focused then return end
 local toggleKey = window:Get("menuToggleKey")
 if toggleKey and input.KeyCode == toggleKey then
-window:SetVisible(not window.Main.Visible)
-elseif input.KeyCode == Enum.KeyCode.Slash and window.Main.Visible then
+window:SetVisible(not window:IsVisible())
+elseif input.KeyCode == Enum.KeyCode.Slash and window:IsVisible() then
 local isTopVisible = false
 for i = #AsterUI.Windows, 1, -1 do
 local w = AsterUI.Windows[i]
-if not w.Destroyed and w.Main and w.Main.Visible then
+if not w.Destroyed and w.Main and w.Visible ~= false then
 isTopVisible = (w == window)
 break
 end
@@ -3235,7 +3242,7 @@ end
 end)
 if RunService and getSignal(RunService, "RenderStepped") then
 window:Connect(getSignal(RunService, "RenderStepped"), function(dt)
-if window.Destroyed or not canvas.Parent or not window.Main.Visible then return end
+if window.Destroyed or not canvas.Parent or window.Visible == false then return end
 dt = tonumber(dt) or 0.016
 if autoOrbit and not orbitDragging then
 orbitAngle = (orbitAngle + dt * 0.42) % (math.pi * 2)
