@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.9-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.10-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -14562,7 +14562,6 @@ return function(R, MakeLibrary, InstallStatus)
         end
         local viewport=new("ViewportFrame",leftCard,{BackgroundColor3=Color3.fromRGB(15,18,31),BorderSizePixel=0,Position=UDim2.fromOffset(0,32),Size=UDim2.fromOffset(520,538),ZIndex=1})
         local viewCam=new("Camera",viewport,{FieldOfView=34})
-        viewCam.ViewportSize=Vector2.new(520,538)
         viewport.CurrentCamera=viewCam
         pcall(function()
             viewport.Ambient=Color3.fromRGB(160,160,175)
@@ -14903,11 +14902,22 @@ return function(R, MakeLibrary, InstallStatus)
             markerVisuals[name]={Button=markerButton,Stroke=stroke}
             safeConnect(markerButton.Activated,function() selectJoint(name) end)
         end
+        local projectionWidth,projectionHeight=520,538
+        local function projectPoint(position)
+            local relative=viewCam.CFrame:PointToObjectSpace(position)
+            local depth=-relative.Z
+            if depth<=0.01 then return nil end
+            local halfFov=math.tan(math.rad((tonumber(viewCam.FieldOfView) or 34)*0.5))
+            local aspect=projectionWidth/math.max(projectionHeight,1)
+            local nx=relative.X/(depth*halfFov*aspect)
+            local ny=relative.Y/(depth*halfFov)
+            if nx<-1 or nx>1 or ny<-1 or ny>1 then return nil end
+            return (nx+1)*0.5*projectionWidth,(1-ny)*0.5*projectionHeight
+        end
         updateCamera=function()
             local size=markerLayer.AbsoluteSize
-            local width=(size and size.X>0) and size.X or 520
-            local height=(size and size.Y>0) and size.Y or 538
-            viewCam.ViewportSize=Vector2.new(width,height)
+            projectionWidth=(size and size.X>0) and size.X or 520
+            projectionHeight=(size and size.Y>0) and size.Y or 538
             local radians=math.rad(viewYaw)
             local camX=math.sin(radians)*camDistance
             local camZ=math.cos(radians)*camDistance
@@ -15003,9 +15013,9 @@ return function(R, MakeLibrary, InstallStatus)
                 if visual and joint then
                     local okPos,pos=pcall(jointWorldPosition,joint)
                     if okPos and pos then
-                        local okProj,screenPos,visible=pcall(function() return viewCam:WorldToViewportPoint(pos) end)
-                        if okProj and screenPos and visible and screenPos.Z>0 then
-                            sx=screenPos.X;sy=screenPos.Y;onScreen=true
+                        local okProj,px,py=pcall(projectPoint,pos)
+                        if okProj and px and py then
+                            sx=px;sy=py;onScreen=true
                         end
                     end
                 end
@@ -15146,7 +15156,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.9-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.10-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
