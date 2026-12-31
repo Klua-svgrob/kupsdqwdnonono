@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.16.7-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.0-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10311,7 +10311,9 @@ return function(R)
         R.jumpHeld=held
     end,{"speed","jump","bhop","autoNavigate","tasks","manager"})
     R:every("motion/vehicle",0.2,function()
-        if not R.settings.vehicle then R.ledger:restore("vehicle");R.carPatch=nil;return end
+        local ride=tonumber(R.settings.vehicleRideHeight) or 0
+        local driftAssist=R.settings.driftAssist==true
+        if not R.settings.vehicle and math.abs(ride)<=0.001 and not driftAssist then R.ledger:restore("vehicle");R.carPatch=nil;return end
         local drive=R:need("Drive",{"GetCar","IsDriving"})
         local car=drive.GetCar()
         if not car or not drive.IsDriving() then R.ledger:restore("vehicle");R.carPatch=nil;return end
@@ -10319,14 +10321,30 @@ return function(R)
         R.ledger:restore("vehicle")
         assert(type(car.Kind)=="table" and type(car.Sim)=="table" and type(car.Sim.Tune)=="table","载具模拟接口不匹配")
         local kind=table.clone(car.Kind)
-        if C.finite(kind.TopSpeed) then kind.TopSpeed*=R.settings.vehicleScale end
-        if C.finite(kind.Brake) then kind.Brake*=R.settings.vehicleBrake end
-        if type(kind.Engine)=="table" then
-            kind.Engine=table.clone(kind.Engine)
-            if C.finite(kind.Engine.Torque) then kind.Engine.Torque*=R.settings.vehicleScale end
+        if R.settings.vehicle then
+            if C.finite(kind.TopSpeed) then kind.TopSpeed*=R.settings.vehicleScale end
+            if C.finite(kind.Brake) then kind.Brake*=R.settings.vehicleBrake end
+            if type(kind.Engine)=="table" then
+                kind.Engine=table.clone(kind.Engine)
+                if C.finite(kind.Engine.Torque) then kind.Engine.Torque*=R.settings.vehicleScale end
+            end
+        end
+        if math.abs(ride)>0.001 and type(kind.Suspension)=="table" then
+            kind.Suspension=table.clone(kind.Suspension)
+            local rest=tonumber(kind.Suspension.Rest) or 0.5
+            kind.Suspension.Rest=math.max(0.12,rest+ride)
         end
         local physics=R:need("VehiclePhysics",{"Tune"})
         local tune=physics.Tune(kind)
+        if driftAssist and type(tune)=="table" then
+            local grip=tonumber(tune.DriftGrip) or 1
+            if grip<1 and type(kind)=="table" and not kind.Flight and not kind.Boat then
+                tune=table.clone(tune)
+                if type(tune.Drift)=="table" then tune.Drift=table.clone(tune.Drift) end
+                tune.DriftGrip=math.min(grip,0.52)
+                tune.DriftHold={Angle=math.rad(36),Gain=0.6,Damp=0.1,Swing=0.6,Keep=0.3}
+            end
+        end
         local ok,message=pcall(function()
             R:patch("vehicle",car,"Kind",kind)
             if car.Sim.Kind~=nil then R:patch("vehicle",car.Sim,"Kind",kind) end
@@ -10334,7 +10352,7 @@ return function(R)
         end)
         if not ok then R.ledger:restore("vehicle");error(message,0) end
         R.carPatch,R.carRevision=car,R.revision
-    end,{"vehicle"})
+    end,{"vehicle","vehicleRideHeight","driftAssist"})
     function R:stopNavigation()
         self.navigationToken=(self.navigationToken or 0)+1
         releaseNavKeys();releaseNativeMove()
@@ -12630,18 +12648,49 @@ return function(R)
         end
         return best,point,bestDistance
     end
+    local function nearestFuelPump(root)
+        if not Collection or type(Collection.GetTagged)~="function" then return nil end
+        local ok,list=pcall(Collection.GetTagged,Collection,"FuelPump")
+        if not ok or type(list)~="table" then return nil end
+        local best,bestDistance=nil,math.huge
+        for _,instance in ipairs(list) do
+            local pos=R:position(instance)
+            if pos then
+                local distance=(pos-root.Position).Magnitude
+                if distance<bestDistance then best,bestDistance=pos,distance end
+            end
+        end
+        return best,bestDistance
+    end
     local function driveDestination(root)
         local st=R.settings
-        local threat=nearestHostile(90)
-        if threat then
-            local away=Vector3.new(root.Position.X-threat.Point.X,0,root.Position.Z-threat.Point.Z)
-            if away.Magnitude<1 then
-                local camera=Workspace.CurrentCamera
-                local look=camera and camera.CFrame.LookVector or Vector3.new(0,0,-1)
-                away=Vector3.new(-look.X,0,-look.Z)
+        local mode=st.autoDriveMode or "任务 / 撤离 / 巡逻"
+        if mode=="地图标记" then
+            local markers=mod("Markers",{"List","Resolve"})
+            if markers then
+                local ok,list=pcall(markers.List)
+                local entry=ok and type(list)=="table" and list.Waypoint
+                if entry then
+                    local rok,point=pcall(markers.Resolve,entry.Target)
+                    if rok and typeof(point)=="Vector3" then return point,"地图标记" end
+                end
             end
-            if away.Magnitude<0.1 then away=Vector3.new(1,0,0) end
-            return root.Position+away.Unit*140,"撤离"
+        elseif mode=="最近加油站" then
+            local point=nearestFuelPump(root)
+            if point then return point,"最近加油站" end
+        end
+        if mode=="任务 / 撤离 / 巡逻" then
+            local threat=nearestHostile(90)
+            if threat then
+                local away=Vector3.new(root.Position.X-threat.Point.X,0,root.Position.Z-threat.Point.Z)
+                if away.Magnitude<1 then
+                    local camera=Workspace.CurrentCamera
+                    local look=camera and camera.CFrame.LookVector or Vector3.new(0,0,-1)
+                    away=Vector3.new(-look.X,0,-look.Z)
+                end
+                if away.Magnitude<0.1 then away=Vector3.new(1,0,0) end
+                return root.Position+away.Unit*140,"撤离"
+            end
         end
         if (st.tasks or st.manager) and type(R.taskTargets)=="function" then
             local ok,points=pcall(R.taskTargets,R)
@@ -12661,6 +12710,35 @@ return function(R)
         end
         return nil
     end
+    local function driveObstacleSteer(chassis,look,character)
+        local ok,result=pcall(function()
+            local filter={character,chassis}
+            if chassis.Parent and chassis.Parent~=Workspace then filter[#filter+1]=chassis.Parent end
+            local params=RaycastParams.new()
+            params.FilterType=Enum.RaycastFilterType.Exclude;params.FilterDescendantsInstances=filter
+            local origin=chassis.Position+Vector3.new(0,1.8,0)+look*3
+            local hit=Workspace:Raycast(origin,look*10,params)
+            if not hit or hit.Distance>=9 then return nil end
+            local right=Vector3.new(-look.Z,0,look.X)
+            local left=-right
+            local center=chassis.Position+Vector3.new(0,1.8,0)
+            local rightParams=RaycastParams.new();rightParams.FilterType=Enum.RaycastFilterType.Exclude;rightParams.FilterDescendantsInstances=filter
+            local leftParams=RaycastParams.new();leftParams.FilterType=Enum.RaycastFilterType.Exclude;leftParams.FilterDescendantsInstances=filter
+            local rightHit=Workspace:Raycast(center,right*7,rightParams)
+            local leftHit=Workspace:Raycast(center,left*7,leftParams)
+            local rightDistance=rightHit and rightHit.Distance or 99
+            local leftDistance=leftHit and leftHit.Distance or 99
+            if leftDistance>rightDistance+1 then return 1 end
+            if rightDistance>leftDistance+1 then return -1 end
+            local normal=hit.Normal
+            if normal then
+                local side=normal.X*right.X+normal.Z*right.Z
+                if math.abs(side)>0.15 then return side>0 and 1 or -1 end
+            end
+            return -1
+        end)
+        return ok and result or nil
+    end
     R:every("advanced/vehicle",0.1,function()
         local st=R.settings
         local character,_,root=rootBody()
@@ -12668,40 +12746,69 @@ return function(R)
         state.driving=drive~=nil
         if not st.autoVehicle and not st.autoDrive then
             R:advPulse("VehicleExit",false,0.08,0.9)
-            releaseOwned("drive")
+            releaseOwned("drive");state.drive=nil
             return
         end
         if not character or not root or R:blocked() then releaseOwned("drive");return end
         if drive then
-            if not st.autoDrive then R:advPulse("VehicleExit",false,0.08,0.9);releaseOwned("drive");return end
+            if not st.autoDrive then R:advPulse("VehicleExit",false,0.08,0.9);releaseOwned("drive");state.drive=nil;return end
             local destination,label=driveDestination(root)
-            if not destination then releaseOwned("drive");setStatus("自动驾驶：无目标");return end
+            if not destination then releaseOwned("drive");state.drive=nil;setStatus("自动驾驶：无目标");return end
+            local clock=now()
+            local driveState=state.drive
+            if type(driveState)~="table" or driveState.vehicle~=chassis then driveState={vehicle=chassis};state.drive=driveState end
             local position=chassis.Position
             local flat=Vector3.new(destination.X-position.X,0,destination.Z-position.Z)
             local distance=flat.Magnitude
-            if distance<=12 then
-                releaseOwned("drive")
+            local velocity=chassis.AssemblyLinearVelocity
+            local speed=velocity and Vector3.new(velocity.X,0,velocity.Z).Magnitude or 0
+            if distance<=8 and (speed<4.5 or distance<=4.5) then
+                releaseOwned("drive");state.drive=nil
                 R:advPulse("VehicleExit",true,0.08,0.9)
-                setStatus("自动驾驶：到达并下车")
+                setStatus("自动驾驶：到达并停车下车")
                 return
-            else
-                R:advPulse("VehicleExit",false,0.08,0.9)
             end
+            R:advPulse("VehicleExit",false,0.08,0.9)
             local look=chassis.CFrame.LookVector;look=Vector3.new(look.X,0,look.Z)
             if look.Magnitude<0.01 then look=Vector3.new(0,0,-1) else look=look.Unit end
-            local direction=flat.Unit
+            local direction=flat.Magnitude>0.01 and flat.Unit or look
             local cross=look:Cross(direction).Y
             local dot=look:Dot(direction)
             local camera=Workspace.CurrentCamera
             if camera then pcall(function() camera.CFrame=camera.CFrame:Lerp(CFrame.lookAt(camera.CFrame.Position,Vector3.new(destination.X,position.Y+2,destination.Z)),0.1) end) end
-            holdKey("drive",Enum.KeyCode.W,dot>-0.35)
-            holdKey("drive",Enum.KeyCode.S,dot<=-0.35)
-            holdKey("drive",Enum.KeyCode.A,cross>0.15)
-            holdKey("drive",Enum.KeyCode.D,cross<-0.15)
-            setStatus("自动驾驶："..label..string.format(" %.0f格",distance))
+            if clock<(driveState.reverseUntil or 0) then
+                holdKey("drive",Enum.KeyCode.W,false)
+                holdKey("drive",Enum.KeyCode.S,true)
+                holdKey("drive",Enum.KeyCode.A,cross>0)
+                holdKey("drive",Enum.KeyCode.D,cross<0)
+                setStatus("自动驾驶：倒车脱困")
+                return
+            end
+            local obstacle=driveObstacleSteer(chassis,look,character)
+            local sharp=math.abs(cross)>0.75
+            local wantThrottle=dot>-0.35 and distance>16 and (not sharp or speed<10)
+            local wantBrake=dot<=-0.35 or (distance<=18 and speed>4.5 and dot>-0.5)
+            if wantThrottle and speed<2 and dot>0.3 and distance>14 then
+                driveState.stuckSince=driveState.stuckSince or clock
+                if clock-driveState.stuckSince>1.2 then
+                    driveState.reverseUntil=clock+1.0;driveState.stuckSince=nil
+                    holdKey("drive",Enum.KeyCode.W,false);holdKey("drive",Enum.KeyCode.S,true)
+                    setStatus("自动驾驶：倒车脱困")
+                    return
+                end
+            else
+                driveState.stuckSince=nil
+            end
+            holdKey("drive",Enum.KeyCode.W,wantThrottle)
+            holdKey("drive",Enum.KeyCode.S,wantBrake)
+            local steer=cross+(obstacle or 0)
+            holdKey("drive",Enum.KeyCode.A,steer>0.15)
+            holdKey("drive",Enum.KeyCode.D,steer<-0.15)
+            local suffix=obstacle and (obstacle>0 and " · 左绕" or " · 右绕") or ""
+            setStatus("自动驾驶："..label..string.format(" %.0f格",distance)..suffix)
             return
         end
-        releaseOwned("drive")
+        releaseOwned("drive");state.drive=nil
         R:advPulse("VehicleExit",false,0.08,0.9)
         if now()<(state.enterAt or 0) then return end
         local prompt,promptPoint,promptDistance=nearestDrivePrompt(root)
@@ -12715,6 +12822,37 @@ return function(R)
             R:navigate(targetPoint,4,true);setStatus("接近载具")
         end
     end,{"autoVehicle","autoDrive"})
+    local drift={held=false,untilAt=0,cooldown=0}
+    R:every("advanced/drift",0.05,function()
+        local st=R.settings
+        local function releaseDrift()
+            if drift.held then
+                setInput("VehicleHandbrake",false)
+                drift.held=false
+            end
+        end
+        local drive,car,chassis=driveModule()
+        if not st.driftAssist or not drive or R:blocked() then releaseDrift();return end
+        local kind=type(car)=="table" and car.Kind or nil
+        local sim=type(car)=="table" and car.Sim or nil
+        if type(kind)=="table" and (kind.Flight or kind.Boat) then releaseDrift();return end
+        local velocity=chassis.AssemblyLinearVelocity
+        local speed=velocity and Vector3.new(velocity.X,0,velocity.Z).Magnitude or 0
+        local steer=tonumber(car and car.SteerAngle) or 0
+        local minSpeed=math.max(tonumber(st.driftMinSpeed) or 25,8)
+        local clock=now()
+        if speed<minSpeed*0.65 or math.abs(steer)<0.08 then
+            releaseDrift();return
+        end
+        local drifting=type(sim)=="table" and sim.Drifting==true
+        if not drift.held and not drifting and speed>=minSpeed and math.abs(steer)>=0.16 and clock>=(drift.cooldown or 0) then
+            if setInput("VehicleHandbrake",true) then
+                drift.held=true;drift.untilAt=clock+0.16;drift.cooldown=clock+0.55
+            end
+        end
+        if drift.held and clock>=drift.untilAt then releaseDrift() end
+        setStatus("漂移辅助："..(drifting and "反打维持" or (drift.held and "起漂" or "就绪")))
+    end,{"driftAssist","driftMinSpeed"})
 
     local function hideHud(remove)
         local hud=state.hud
@@ -12816,14 +12954,14 @@ return function(R)
     function R:advReset()
         R:advReleaseInputs()
         releaseOwned(nil)
-        state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.enterAt=0
+        state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.drive=nil;state.enterAt=0
         state.escape={}
         if state.hud then hideHud(false) end
     end
     function R:stopAdvanced()
         R:advReleaseInputs()
         releaseOwned(nil)
-        state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.enterAt=0
+        state.comboHeld=nil;state.reloadHeld=nil;state.driving=false;state.drive=nil;state.enterAt=0
         state.escape={}
         state.advAim=nil;R.advAimTarget=nil;R.advAimEnabled=false
         state.serum.busy=false;state.serum.id=nil;state.powerBox.busy=false;state.raid.busy=false
@@ -13551,8 +13689,9 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"vehicle","启用当前驾驶载具强化")
     slider(left,"vehicleScale","动力 / 最高速度倍率",1,3,2)
     slider(left,"vehicleBrake","制动倍率",1,3,2)
+    slider(left,"vehicleRideHeight","车身高度偏移（格，负=降低）",-0.5,1.5,2)
     local carLabel=left:AddLabel("等待驾驶",true)
-    left:AddLabel("只修改自己正在驾驶的模拟实例；退出驾驶后还原。",true)
+    left:AddLabel("车身高度单独生效；动力 / 制动在启用强化时生效。只修改当前驾驶的模拟实例，退出 / 关闭 / F8 还原。",true)
     right=tabs["载具"]:AddRightGroupbox("定位")
     button(right,"最近载具位置",function()
         local _,_,root=R:body();assert(root,"等待角色")
@@ -13565,8 +13704,12 @@ return function(R, MakeLibrary, InstallStatus)
     end)
     right=tabs["载具"]:AddRightGroupbox("自动上车 / 驾驶")
     toggle(right,"autoVehicle","自动靠近并上车 / 劫车")
-    toggle(right,"autoDrive","自动驶向任务 / 撤离并下车")
-    right:AddLabel("通过原生 Drive 提示上车；Threat 距离内自动反向撤离。自动驾驶依赖 VirtualInputManager。",true)
+    toggle(right,"autoDrive","自动驶向目标并停车下车")
+    dropdown(right,"autoDriveMode","自动驾驶目的地",{"任务 / 撤离 / 巡逻","地图标记","最近加油站"})
+    toggle(right,"driftAssist","漂移辅助（自动手刹 + 反打稳定）")
+    slider(right,"driftMinSpeed","漂移触发速度（格/秒）",10,80,0)
+    right:AddLabel("通过原生 Drive 提示上车；自动驾驶带避障绕行、低速倒车脱困、到点刹停下车，依赖 VirtualInputManager。",true)
+    right:AddLabel("地图标记读取 Markers.Waypoint；最近加油站读取 CollectionService FuelPump 标签；漂移辅助仅对原生可漂移车辆生效。",true)
     left=tabs["攻击"]:AddLeftGroupbox("小游戏 / 交互协议")
     toggle(left,"autoRaid","自动 Raid 全流程（烧焊→撬环→取物）")
     toggle(left,"autoSerumBox","自动血清箱（Begin → Solve → Unlock → Take）")
@@ -13757,13 +13900,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.16.7-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.0-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,fistRange=false,fistScale=2,meleeRange=false,meleeScale=2,
@@ -13777,7 +13920,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             autoPowers=false,autoCloak=false,autoTrain=false,autoSilk=false,teleportAim=false,skillSilentAim=false,flightUseGear=false,powerRange=80,
             autoThrow=false,autoCombo=false,infiniteAmmo=false,smartTarget=false,
             zeroGunSway=false,weaponDamageScale=1,weaponHeadScale=1,weaponPierce=0,weaponProjectileScale=1,weaponPelletScale=1,weaponRangeScale=1,
-            autoVehicle=false,autoDrive=false,threatPanel=false,threatRange=120,
+            autoVehicle=false,autoDrive=false,autoDriveMode="任务 / 撤离 / 巡逻",driftAssist=false,driftMinSpeed=25,threatPanel=false,threatRange=120,
             autoCut=false,
         }}
     R.Services = {Players=Players,RunService=game:GetService("RunService"),Input=game:GetService("UserInputService"),Workspace=game:GetService("Workspace"),
@@ -13988,10 +14131,11 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","fistRange","fistSpeed","meleeRange","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","threatPanel"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
+        if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
         for _,method in ipairs({"releaseInputs","stopBulletRay","restoreMelee","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations"}) do
