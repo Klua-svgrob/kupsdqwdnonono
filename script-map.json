@@ -38,10 +38,21 @@
       "title": "Aster NativeUI",
       "file": "zadddkzk.luau",
       "local_path": "D:\\.AI\\roblox\\hack2\\native-ui-api\\loader.lua",
-      "version": "4.0.1",
+      "version": "4.1.0",
       "first_commit": "cbf759c60d55c65c36719454ea10874db7f03981",
-      "updated_at": "2026-12-30T19:57:37.0632045+00:00",
-      "last_commit": "4844700ce2c5e8d40cd907ef9804cb791c83b5a9"
+      "updated_at": "2026-12-31T12:34:20+08:00",
+      "last_commit": "7514aa1827750353c9697d289d5f9160f9d4e040",
+      "sha256": "be5ca965c4d7af6ea5079921d200ccdb9886db9e88985d790775f46745addf62"
+    },
+    {
+      "id": "place-83200528182906-aster",
+      "title": "Place 83200528182906 Aster (原生 UI 版)",
+      "file": "nsefprmo.luau",
+      "local_path": "D:\\.AI\\roblox\\hack2\\place-83200528182906-Aster.luau",
+      "version": "1.16.1-aster-v4.1.0",
+      "first_commit": "ff53fc3cb35c15c3c4b5319ddf1ce8eb961a43a8",
+      "updated_at": "2026-12-31T12:34:20+08:00",
+      "sha256": "615ac48a56804a1eba83fc8b9d270c2519ec8b14878d5596e528f454b92e3249"
     }
   ]
 }
