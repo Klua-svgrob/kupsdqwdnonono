@@ -1,5 +1,5 @@
 local AsterUI = {
-Version = "4.0.1",
+Version = "4.1.0",
 Windows = {},
 ContainerKind = "unknown",
 Theme = {
@@ -737,17 +737,34 @@ BorderSizePixel = 0,
 AutoButtonColor = false,
 Text = "",
 }, row)
+local decimals = tonumber(options.Decimals)
+if decimals ~= nil then
+decimals = clamp(math.floor(decimals), 0, 4)
+end
+local function formatValue(number)
+local places = decimals
+if places == nil then
+places = (step and step >= 1) and 0 or 1
+end
+if places <= 0 then
+return tostring(math.floor(number + 0.5))
+end
+return string.format("%." .. tostring(places) .. "f", number)
+end
 local function update(newValue)
 value = newValue
 local ratio = maximum == minimum and 0 or (value - minimum) / (maximum - minimum)
 fill.Size = UDim2.fromScale(ratio, 1)
 knob.Position = UDim2.new(ratio, 0, 0.5, 0)
-valueLabel.Text = (step and step >= 1) and tostring(math.floor(value + 0.5)) or string.format("%.1f", value)
+valueLabel.Text = formatValue(value)
 end
 self.Transformers[key] = function(newValue)
 local normalized = clamp(tonumber(newValue) or minimum, minimum, maximum)
 if step and step > 0 then
 normalized = math.floor(normalized / step + 0.5) * step
+end
+if decimals ~= nil then
+normalized = tonumber(string.format("%." .. tostring(decimals) .. "f", normalized)) or normalized
 end
 return normalized
 end
@@ -900,12 +917,24 @@ padding(button, 11, 24, 0, 0)
 local chev = make("Frame", { Size = UDim2.fromOffset(12, 12), Position = UDim2.new(1, -15, 0.5, 0), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1 }, button)
 bar(chev, 6, 2, 4.5, 5.5, theme.Corona, 42)
 bar(chev, 6, 2, 9.5, 5.5, theme.Corona, -42)
+local placeholder = tostring(options.Placeholder or "未选择")
 local function update(value)
-selected = value
+local matched = false
 for _, item in ipairs(normalized) do
 if item.Value == value or item.Text == value then
+selected = item.Value
 selectedText = item.Text
+matched = true
 break
+end
+end
+if not matched then
+if value == nil or value == "" then
+selected = nil
+selectedText = placeholder
+else
+selected = value
+selectedText = tostring(value)
 end
 end
 button.Text = selectedText
@@ -943,6 +972,7 @@ else
 normalized[i] = { Text = tostring(item), Value = item }
 end
 end
+update(selected)
 end,
 }
 self.Controls[key] = control
@@ -1071,6 +1101,8 @@ PlaceholderColor3 = theme.Muted,
 corner(box, 8)
 local boxStroke = stroke(box, theme.RingLine, 1, 0.2)
 padding(box, 10, 10, 0, 0)
+local finished = options.Finished == true
+local commitOnBlur = options.CommitOnBlur == true
 local function update(value)
 local textValue = tostring(value or "")
 if box.Text ~= textValue then box.Text = textValue end
@@ -1084,6 +1116,7 @@ if initial == nil then initial = (defaultText or "") end
 self.Configs.Default[key] = (defaultText or "")
 self:Set(key, initial, { Silent = true })
 self:Connect(getChangedSignal(box, "Text"), function()
+if finished then return end
 if box.Text ~= tostring(self.State[key] or "") then
 self:Set(key, box.Text)
 end
@@ -1092,9 +1125,15 @@ self:Connect(getSignal(box, "FocusGained"), function()
 boxStroke.Color = theme.Corona
 boxStroke.Transparency = 0
 end)
-self:Connect(getSignal(box, "FocusLost"), function()
+self:Connect(getSignal(box, "FocusLost"), function(enterPressed)
 boxStroke.Color = theme.RingLine
 boxStroke.Transparency = 0.2
+if finished and (enterPressed == true or commitOnBlur) then
+local typed = box.Text
+if typed ~= tostring(self.State[key] or "") then
+self:Set(key, typed)
+end
+end
 end)
 local control = {
 Key = key,
@@ -1112,12 +1151,16 @@ return control
 end
 function Window:_BuildLabel(category, text, options)
 options = options or {}
+local baseHeight = options.Height or 32
+local fontSize = options.TextSize or 12
 local row = make("Frame", {
-Size = UDim2.new(1, 0, 0, options.Height or 32),
+Name = "Row_Label",
+Size = UDim2.new(1, 0, 0, baseHeight),
 BackgroundTransparency = 1,
 BorderSizePixel = 0,
 }, category.Content)
 local label = make("TextLabel", {
+Name = "Label",
 Size = UDim2.fromScale(1, 1),
 Position = UDim2.fromOffset(10, 0),
 BackgroundTransparency = 1,
@@ -1126,16 +1169,72 @@ TextXAlignment = Enum.TextXAlignment.Left,
 TextYAlignment = Enum.TextYAlignment.Center,
 TextWrapped = true,
 Font = options.Font or Enum.Font.Gotham,
-TextSize = options.TextSize or 12,
+TextSize = fontSize,
 TextColor3 = options.Color or self.Theme.Muted,
 }, row)
 label.Size = UDim2.new(1, -10, 1, 0)
-return {
+local function estimateHeight(textValue)
+if not options.AutoHeight then
+return baseHeight
+end
+local width = 360
+local okContent, contentWidth = pcall(function() return category.Content.AbsoluteSize.X end)
+if okContent and type(contentWidth) == "number" and contentWidth > 60 then
+width = contentWidth
+else
+local okWindow, fullWidth = pcall(function() return self.FullSize.X.Offset end)
+if okWindow and type(fullWidth) == "number" and fullWidth > 200 then
+width = math.max(120, math.floor(fullWidth / 2) - 70)
+end
+end
+width = math.max(80, width - 34)
+local lines = 0
+for line in (tostring(textValue or "") .. "\n"):gmatch("(.-)\n") do
+local used = 0
+local lineCount = 1
+local okCodes = pcall(function()
+for _, code in utf8.codes(line) do
+local charWidth = code > 127 and (fontSize * 1.02) or (fontSize * 0.6)
+if used + charWidth > width then
+lineCount += 1
+used = charWidth
+else
+used += charWidth
+end
+end
+end)
+if not okCodes then
+used = #line * fontSize * 0.6
+lineCount = math.max(1, math.ceil(used / width))
+end
+lines += lineCount
+end
+lines = math.max(1, lines)
+return math.max(baseHeight, math.ceil(lines * (fontSize + 6) + 14))
+end
+local state = { Text = tostring(text or "") }
+local function applyText(value)
+local textValue = tostring(value or "")
+state.Text = textValue
+label.Text = textValue
+if options.AutoHeight then
+row.Size = UDim2.new(1, 0, 0, estimateHeight(textValue))
+end
+end
+applyText(text)
+local object = {
 Frame = row,
 Label = label,
-SetText = function(_, value) label.Text = tostring(value) end,
-GetText = function() return label.Text end,
+Text = state.Text,
 }
+function object:SetText(value)
+applyText(value)
+self.Text = state.Text
+end
+function object:GetText()
+return state.Text
+end
+return object
 end
 function Tab:_EnsureDirectCategory(options)
 options = options or {}
@@ -1813,6 +1912,7 @@ end
 local items = self:_ConfigItems()
 for index, item in ipairs(items) do
 local isCurrent = (item.IsDefault and self.CurrentConfig == "Default") or (not item.IsDefault and not item.IsCreate and self.CurrentConfig == item.Name)
+local deletable = (not item.IsDefault) and (not item.IsCreate)
 local button = make("TextButton", {
 Size = UDim2.new(1, 0, 0, 34),
 LayoutOrder = index,
@@ -1828,7 +1928,7 @@ TextColor3 = (isCurrent or item.IsCreate) and self.Theme.Corona or self.Theme.Te
 ZIndex = 22,
 }, self.ConfigMenuList)
 corner(button, 8)
-padding(button, 12, 8, 0, 0)
+padding(button, 12, deletable and 36 or 8, 0, 0)
 self:Connect(getSignal(button, "MouseButton1Click"), function()
 self.ConfigMenu.Visible = false
 if item.IsDefault then
@@ -1839,6 +1939,29 @@ else
 self:SelectConfig(item.Name)
 end
 end)
+if deletable then
+local deleteButton = make("TextButton", {
+Name = "DeleteConfigButton",
+Size = UDim2.fromOffset(24, 24),
+Position = UDim2.new(1, -4, 0.5, 0),
+AnchorPoint = Vector2.new(1, 0.5),
+BackgroundColor3 = self.Theme.BadgeBg,
+BackgroundTransparency = 0.15,
+BorderSizePixel = 0,
+AutoButtonColor = true,
+Text = "X",
+Font = Enum.Font.GothamBold,
+TextSize = 12,
+TextColor3 = self.Theme.Danger,
+ZIndex = 23,
+}, button)
+corner(deleteButton, 6)
+self:Connect(getSignal(deleteButton, "MouseButton1Click"), function()
+if self:DeleteConfig(item.Name) then
+self:Notify("已删除配置：" .. tostring(item.Name), 2.4)
+end
+end)
+end
 end
 self.ConfigMenuList.Size = UDim2.new(1, -16, 0, #items * 38 + 2)
 self.ConfigMenu.Size = UDim2.fromOffset(196, #items * 38 + 18)
@@ -1893,6 +2016,29 @@ table.insert(self.ConfigOrder, cleanName)
 end
 end
 return self
+end
+function Window:DeleteConfig(name)
+local cleanName = trim(name)
+if cleanName == "" or cleanName == "Default" or self.Configs[cleanName] == nil then
+return false
+end
+self.Configs[cleanName] = nil
+local orderIndex = table.find(self.ConfigOrder, cleanName)
+if orderIndex then
+table.remove(self.ConfigOrder, orderIndex)
+end
+if self.CurrentConfig == cleanName then
+self.CurrentConfig = "Default"
+if self.Configs.Default then
+self:Import(self.Configs.Default, true)
+end
+self.ConfigButton.Text = "Default  V"
+safeCall(self.OnConfigChange, "Default", self.Configs.Default)
+end
+if self.ConfigMenu and self.ConfigMenu.Visible then
+self:RefreshConfigMenu()
+end
+return true
 end
 function Window:SelectConfig(name)
 local cleanName = trim(name)
