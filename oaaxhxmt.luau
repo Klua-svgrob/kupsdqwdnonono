@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.4-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.5-zenth · RightShift / F8 stop / End unload
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -10633,9 +10633,83 @@ return function(R)
         if length<0.001 then return nil end
         return math.atan2(-x,-z)
     end
+    local function ensureOrientationBlock(self,state)
+        local character,humanoid=state.Character,state.Humanoid
+        if character then
+            local ok,noFacing=pcall(function() return character:GetAttribute("ClientNoFacing") end)
+            if ok and noFacing~=true then
+                if state.NativeNoFacing then state.ForceDirect=true end
+                pcall(function() character:SetAttribute("ClientNoFacing",true) end)
+            end
+            local okFacing,facing=pcall(function() return character:GetAttribute("FacingPointer") end)
+            if okFacing and facing==true then
+                pcall(function() character:SetAttribute("FacingPointer",false) end)
+            end
+            local okCamera,locked=pcall(function() return character:GetAttribute("CameraLocked") end)
+            if okCamera and locked==true then
+                pcall(function() character:SetAttribute("CameraLocked",false) end)
+            end
+        end
+        if humanoid and humanoid.AutoRotate~=false then
+            pcall(function() humanoid.AutoRotate=false end)
+        end
+    end
+    local function orientationTargetYaw(self,state,root)
+        local baseYaw
+        if self.settings.orientationMode=="自己生物(玩家/NPC)" then
+            if self.orientationBaseYaw==nil then
+                local yaw=flatYaw(root.CFrame and root.CFrame.LookVector)
+                self.orientationBaseYaw=yaw or 0
+            end
+            baseYaw=self.orientationBaseYaw
+        else
+            local camera=self.Services and self.Services.Workspace and self.Services.Workspace.CurrentCamera
+            local yaw=camera and flatYaw(camera.CFrame and camera.CFrame.LookVector)
+            if not yaw then yaw=flatYaw(root.CFrame and root.CFrame.LookVector) or 0 end
+            baseYaw=yaw
+        end
+        local angle=math.clamp(tonumber(self.settings.orientationAngle) or 0,-180,180)
+        return baseYaw+math.rad(angle),angle
+    end
+    local function applyOrientationPose(self,state)
+        local root=state.Root
+        if not root or not root.Parent or root.Anchored then return nil end
+        local target,angle=orientationTargetYaw(self,state,root)
+        root.CFrame=CFrame.new(root.Position)*CFrame.Angles(0,target,0)
+        return true,angle
+    end
+    local function bindOrientationRender(self,state)
+        if state.RenderConnection then return end
+        local signal=self.Services and self.Services.RunService and self.Services.RunService.PreRender
+        if not signal then return end
+        local ok,connection=pcall(function()
+            return signal:Connect(function()
+                if self.orientationState~=state or not self.settings.orientation then return end
+                if self:blocked() then return end
+                local root,humanoid=state.Root,state.Humanoid
+                if not root or not root.Parent or root.Anchored then return end
+                if not humanoid or (humanoid.Health and humanoid.Health<=0) or humanoid.SeatPart or humanoid.PlatformStand then return end
+                pcall(ensureOrientationBlock,self,state)
+                pcall(applyOrientationPose,self,state)
+            end)
+        end)
+        if ok then state.RenderConnection=connection end
+    end
     function R:stopOrientation()
         local state=self.orientationState
         if state then
+            if state.RenderConnection then pcall(function() state.RenderConnection:Disconnect() end) end
+            local character=state.Character
+            if character then
+                if state.NoFacingRelease then pcall(state.NoFacingRelease) end
+                if (not state.NativeNoFacing) or state.ForceDirect then
+                    local original=state.ClientNoFacingOriginal
+                    pcall(function()
+                        if original==nil then character:SetAttribute("ClientNoFacing",nil)
+                        else character:SetAttribute("ClientNoFacing",original==true) end
+                    end)
+                end
+            end
             local humanoid=state.Humanoid
             if humanoid then pcall(function() humanoid.AutoRotate=state.AutoRotate end) end
         end
@@ -10655,29 +10729,36 @@ return function(R)
             return
         end
         local state=self.orientationState
-        if not state or state.Character~=character or state.Humanoid~=humanoid then
+        if not state or state.Character~=character or state.Humanoid~=humanoid or state.Root~=root then
             if state then self:stopOrientation() end
-            state={Character=character,Humanoid=humanoid,Root=root,AutoRotate=humanoid.AutoRotate}
+            local originalNoFacing
+            local okOriginal,value=pcall(function() return character:GetAttribute("ClientNoFacing") end)
+            if okOriginal then originalNoFacing=value end
+            state={Character=character,Humanoid=humanoid,Root=root,AutoRotate=humanoid.AutoRotate,ClientNoFacingOriginal=originalNoFacing}
+            local handler
+            if self.module then
+                local okModule,value=pcall(self.module,self,"Character")
+                if okModule then handler=value end
+            end
+            if type(handler)=="table" and type(handler.AcquireNoFacing)=="function" then
+                local ok,release=pcall(handler.AcquireNoFacing)
+                if ok and type(release)=="function" then
+                    local okAttr,noFacing=pcall(function() return character:GetAttribute("ClientNoFacing") end)
+                    if okAttr and noFacing==true then
+                        state.NoFacingRelease=release;state.NativeNoFacing=true
+                    end
+                end
+            end
+            if not state.NativeNoFacing then
+                pcall(function() character:SetAttribute("ClientNoFacing",true) end)
+            end
             self.orientationState=state;self.orientationBaseYaw=nil
         end
-        if humanoid.AutoRotate~=false then pcall(function() humanoid.AutoRotate=false end) end
-        local angle=math.clamp(tonumber(st.orientationAngle) or 0,-180,180)
-        local baseYaw
-        if st.orientationMode=="自己生物(玩家/NPC)" then
-            if self.orientationBaseYaw==nil then
-                local yaw=flatYaw(root.CFrame and root.CFrame.LookVector)
-                self.orientationBaseYaw=yaw or 0
-            end
-            baseYaw=self.orientationBaseYaw
-        else
-            local camera=self.Services and self.Services.Workspace and self.Services.Workspace.CurrentCamera
-            local yaw=camera and flatYaw(camera.CFrame and camera.CFrame.LookVector)
-            if not yaw then yaw=flatYaw(root.CFrame and root.CFrame.LookVector) or 0 end
-            baseYaw=yaw
-        end
-        local target=baseYaw+math.rad(angle)
-        local ok,message=pcall(function() root.CFrame=CFrame.new(root.Position)*CFrame.Angles(0,target,0) end)
-        if not ok then error("朝向写入失败："..tostring(message),0) end
+        ensureOrientationBlock(self,state)
+        bindOrientationRender(self,state)
+        local ok,applied,angle=pcall(applyOrientationPose,self,state)
+        if not ok then error("朝向写入失败："..tostring(applied),0) end
+        if not applied then self:stopOrientation();return end
         self.status.Orientation=string.format("%s · 角度 %d°",tostring(st.orientationMode),angle)
     end
     R:every("motion/orientation",0.016,function()
@@ -13853,7 +13934,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"orientation","朝向")
     slider(left,"orientationAngle","角度",-180,180,0)
     dropdown(left,"orientationMode","朝向模式",{"玩家本地视角","自己生物(玩家/NPC)"})
-    left:AddLabel("开启后功能接管人物水平朝向。玩家本地视角：镜头水平朝向+角度；自己生物(玩家/NPC)：开启时自身角色朝向为基准+角度。",true)
+    left:AddLabel("开启后功能接管人物水平朝向，并禁止游戏原本的移动转向、视角锁、瞄准等朝向控制。玩家本地视角：镜头水平朝向+角度；自己生物(玩家/NPC)：开启时自身角色朝向为基准+角度。",true)
     right=tabs["移动与能力"]:AddRightGroupbox("10 / 11 · 念力与激光眼")
     toggle(right,"tk","念力选物 / 锁定辅助")
     dropdown(right,"tkMode","念力选择模式",{"物体优先","敌人优先"})
@@ -14089,7 +14170,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.4-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.5-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
