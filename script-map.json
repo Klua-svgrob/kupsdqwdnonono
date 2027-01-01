@@ -44,6 +44,17 @@
       "sha256": "26ef71c485147b02e76d7281c0a4d35575c80a12e2c92e26fe59bb02b7697a6d",
       "last_commit": "bc9b791fd4838b3ffb629166793dc3d88252cc1d",
       "updated_at": "2027-01-02T02:12:28+08:00"
+    },
+    {
+      "id": "roblox-game-mcp-bridge",
+      "title": "Roblox Game MCP Bridge (Potassium/Real 双兼容只读采集脚本)",
+      "file": "qxvbmzkt.luau",
+      "local_path": "D:\\.AI\\roblox\\hack2\\roblox-game-mcp\\game_bridge.luau",
+      "version": "1.0.0",
+      "first_commit": "b345ad436a7d748cb4464f8f8c41d554847479a8",
+      "last_commit": "b345ad436a7d748cb4464f8f8c41d554847479a8",
+      "sha256": "a7b168372dcc215f7c61781bda8283ee3ac7c58e9a5a1a9aac2da813f31adb49",
+      "updated_at": "2027-01-02T02:27:35+08:00"
     }
   ]
 }
