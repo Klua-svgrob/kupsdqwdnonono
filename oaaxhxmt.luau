@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.22-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.23-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -7795,7 +7795,7 @@ return function(R)
         self.actorSlots,self.markerSlots={}, {}
         if self.fovGui then pcall(function() self.fovGui:Destroy() end);self.fovGui=nil;self.fovRing=nil end
         if self.wallGui then pcall(function() self.wallGui:Destroy() end);self.wallGui=nil;self.wallLine=nil;self.wallText=nil end
-        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end);self.payloadCorridorGui=nil;self.payloadCorridorLines=nil;self.payloadCorridorLabel=nil end
+        if self.stopPayloadCorridor then pcall(self.stopPayloadCorridor, self) end
     end
     local function ensureActorSlot(index)
         local slot=R.actorSlots[index]
@@ -10643,126 +10643,275 @@ return function(R)
         if not ok then pcall(R.clearHowitzerRush,R) end
     end,{})
 
-    -- ================= Payload (#3) shockwave corridor preview =================
-    -- Source-verified Combat.Payload (shared module):
-    --   Held(elapsed,lost,rig): clamp((elapsed+min(max(lost,0)*0.0125,0.75)-0.28)/2.72,0,1) capped by mastery LEVELS
-    --   TAP -> FULL: Range 30->137, Mouth 3->7, Flare 13->48, Side 0->34, Cooldown 6->27, Stamina 10->42
-    --   Way(dir,ref): horizontal unit of ref, pitch clamped [-62deg, +78deg]
-    --   Reach(row,way): row.Range * (1 - 0.15 * clamp(|asin(clamp(way.Y,-1,1))|/rad(78),0,1))
-    --   Width(row,d): Mouth + (Flare-Mouth)*clamp(d/row.Range,0,1); Share treats lateral
-    --   offset <= Width + Body(1.5) as in-corridor.
-    -- Pure local GUI (no Drawing.new, no Workspace parts, zero packets).
+    -- ================= Payload (#3) 3D blue shockwave corridor preview =================
+    -- Source-verified Combat.Payload math (Held / Row / Way / Reach / Width), rendered
+    -- as a real 3D blue corridor volume with a fixed pool of 16 BaseParts inside one
+    -- Folder under workspace.CurrentCamera (renders in 3D like FPS viewmodels, not in
+    -- Workspace root GetChildren()). All parts: Anchored=true, CanCollide=false,
+    -- CanQuery=false, CanTouch=false (physics, raycasts and overlap queries ignore them).
+    -- Zero per-frame instance creation, zero network packets, zero parameter changes.
     local PAYLOAD_TAP={Mouth=3,Flare=13,Range=30,Side=0,Cooldown=6}
     local PAYLOAD_FULL={Mouth=7,Flare=48,Range=137,Side=34,Cooldown=27}
-    local PAYLOAD_SEG_COUNT=12
+    local PAYLOAD_BLUE=Color3.fromRGB(40,150,255)
+    local PAYLOAD_BLUE_FILL=Color3.fromRGB(35,125,255)
+    local PAYLOAD_TEXT_BLUE=Color3.fromRGB(170,220,255)
+    local PAYLOAD_3D_COUNT=16
+    local PAYLOAD_BOX_EDGES={
+        {1,2},{2,3},{3,4},{4,1}, -- near square frame
+        {5,6},{6,7},{7,8},{8,5}, -- far square frame
+        {1,5},{2,6},{3,7},{4,8}, -- four longitudinal edges
+    }
+    local PAYLOAD_CORNER_SIGNS={ {-1,-1},{1,-1},{1,1},{-1,1} }
 
+    local function payloadCrossVec(a,b)
+        return Vector3.new(a.Y*b.Z-a.Z*b.Y,a.Z*b.X-a.X*b.Z,a.X*b.Y-a.Y*b.X)
+    end
+    local function payloadUnitOr(v,fallback)
+        if not v then return fallback end
+        local m=math.sqrt(v.X*v.X+v.Y*v.Y+v.Z*v.Z)
+        if not C.finite(m) or m<0.0001 then return fallback end
+        return Vector3.new(v.X/m,v.Y/m,v.Z/m)
+    end
     local function payloadWayFallback(dir)
-        local flat=Vector3.new(dir.X,0,dir.Z)
-        local fm=flat.Magnitude
-        local flatUnit=fm>0.001 and Vector3.new(flat.X/fm,0,flat.Z/fm) or Vector3.new(0,0,-1)
+        local flatUnit=payloadUnitOr(Vector3.new(dir.X,0,dir.Z),Vector3.new(0,0,-1))
         local dm=math.sqrt(dir.X*dir.X+dir.Y*dir.Y+dir.Z*dir.Z)
         local uy=dm>0.0001 and math.clamp(dir.Y/dm,-1,1) or 0
         local pitch=math.clamp(math.asin(uy),math.rad(-62),math.rad(78))
         return flatUnit*math.cos(pitch)+Vector3.new(0,math.sin(pitch),0)
     end
-
     local function payloadWidthAt(row,dist)
         local t=math.clamp(dist/math.max(row.Range,1),0,1)
         return row.Mouth+(row.Flare-row.Mouth)*t
     end
 
-    local function ensurePayloadCorridorGui(self)
-        if self.payloadCorridorGui then
-            local okP,parent=pcall(function() return self.payloadCorridorGui.Parent end)
-            if okP and parent and self.payloadCorridorLines then return self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel end
-        end
-        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end) end
-        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=nil,nil,nil
-        local hidden=self.hiddenContainer and self:hiddenContainer()
-        if not hidden then return nil end
-        local ok,gui,lines,label=pcall(function()
-            local screen=Instance.new("ScreenGui")
-            screen.Name="Obs832PayloadCorridor"
-            screen.ResetOnSpawn=false
-            screen.IgnoreGuiInset=true
-            screen.DisplayOrder=951
-            screen.Archivable=false
-            local pool={}
-            for i=1,PAYLOAD_SEG_COUNT do
-                local line=Instance.new("Frame")
-                line.Name="Seg"..i
-                line.AnchorPoint=Vector2.new(0.5,0.5)
-                line.BackgroundColor3=Color3.fromRGB(95,220,255)
-                line.BackgroundTransparency=0.05
-                line.BorderSizePixel=0
-                line.Visible=false
-                line.Parent=screen
-                pool[i]=line
-            end
-            local text=Instance.new("TextLabel")
-            text.Name="Info"
-            text.BackgroundTransparency=1
-            text.BorderSizePixel=0
-            text.TextSize=14
-            text.Font=Enum.Font.GothamBold
-            text.TextColor3=Color3.fromRGB(255,255,255)
-            text.TextStrokeTransparency=0
-            text.TextStrokeColor3=Color3.fromRGB(0,0,0)
-            text.AnchorPoint=Vector2.new(0.5,0.5)
-            text.Size=UDim2.fromOffset(440,20)
-            text.Visible=false
-            text.Parent=screen
-            screen.Parent=hidden
-            return screen,pool,text
-        end)
-        if not ok or not gui or not lines or not label then
-            if ok and gui then pcall(function() gui:Destroy() end) end
-            return nil
-        end
-        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=gui,lines,label
-        return gui,lines,label
+    -- Restore executor thread identity BEFORE touching container children so Destroy
+    -- cannot fail with "lacking capability Plugin" and leave orphan GUI behind.
+    local function restoreIdentityForCleanup(self)
+        pcall(function() if self.tryContainerIdentity then self:tryContainerIdentity() end end)
+        pcall(function() if self.restoreEntryIdentity then self:restoreEntryIdentity() end end)
     end
 
-    local function hidePayloadCorridorLines(self)
-        if self.payloadCorridorLines then
-            for _,line in ipairs(self.payloadCorridorLines) do
-                pcall(function() line.Visible=false end)
+    local function listChildrenSafe(inst)
+        if not inst then return {} end
+        local ok,ch=pcall(function() return inst:GetChildren() end)
+        if ok and type(ch)=="table" then return ch end
+        return {}
+    end
+
+    -- Even if Destroy() is refused, force Enabled=false / Transparency=1 on contents
+    -- and detach Parent=nil so nothing can stay visible on the player's screen.
+    local function safeDestroyVisual(inst,kind)
+        if not inst then return end
+        if kind=="gui" then
+            pcall(function() inst.Enabled=false end)
+            for _,sub in ipairs(listChildrenSafe(inst)) do pcall(function() sub.Visible=false end) end
+            local okD=pcall(function() inst:Destroy() end)
+            if not okD then
+                for _,sub in ipairs(listChildrenSafe(inst)) do pcall(function() sub.Visible=false end) end
+                pcall(function() inst.Parent=nil end)
+            end
+        else
+            local kids=listChildrenSafe(inst)
+            for _,sub in ipairs(kids) do pcall(function() sub.Transparency=1 end) end
+            local okD=pcall(function() inst:Destroy() end)
+            if not okD then
+                for _,sub in ipairs(kids) do pcall(function() sub.Transparency=1 end) end
+                pcall(function() inst.Parent=nil end)
             end
         end
-        if self.payloadCorridorLabel then pcall(function() self.payloadCorridorLabel.Visible=false end) end
+    end
+
+    -- Sweep named preview instances from previous versions / failed destroys.
+    -- Pass excludeGui/excludeFolder to keep the currently active pair alive.
+    function R:cleanupOrphanedPayloadPreview(excludeGui,excludeFolder)
+        restoreIdentityForCleanup(self)
+        local seen={}
+        local guiContainers={}
+        local function addGuiContainer(c)
+            if c and not seen[c] then seen[c]=true;guiContainers[#guiContainers+1]=c end
+        end
+        if type(gethui)=="function" then local ok,g=pcall(gethui);if ok and g then addGuiContainer(g) end end
+        local okCore,core=pcall(function() return game:GetService("CoreGui") end)
+        if okCore and core then addGuiContainer(core) end
+        local okPg,pg=pcall(function() return self.Player and self.Player:FindFirstChildOfClass("PlayerGui") end)
+        if okPg and pg then addGuiContainer(pg) end
+        if type(self.hiddenContainer)=="function" then local okH,hc=pcall(self.hiddenContainer,self);if okH and hc then addGuiContainer(hc) end end
+        for _,cont in ipairs(guiContainers) do
+            for _,kid in ipairs(listChildrenSafe(cont)) do
+                local okN,name=pcall(function() return kid.Name end)
+                if okN and name=="Obs832PayloadCorridor" and kid~=excludeGui then
+                    safeDestroyVisual(kid,"gui")
+                end
+            end
+        end
+        local cam=S.Workspace and S.Workspace.CurrentCamera
+        local modelContainers={}
+        if cam then modelContainers[#modelContainers+1]=cam end
+        if S.Workspace then modelContainers[#modelContainers+1]=S.Workspace end
+        local seenM={}
+        for _,cont in ipairs(modelContainers) do
+            if cont and not seenM[cont] then
+                seenM[cont]=true
+                for _,kid in ipairs(listChildrenSafe(cont)) do
+                    local okN,name=pcall(function() return kid.Name end)
+                    if okN and name=="Obs832Payload3D" and kid~=excludeFolder then
+                        safeDestroyVisual(kid,"folder")
+                    end
+                end
+            end
+        end
+        return true
     end
 
     function R:stopPayloadCorridor()
-        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end) end
-        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=nil,nil,nil
+        self:cleanupOrphanedPayloadPreview(nil,nil)
+        restoreIdentityForCleanup(self)
+        if self.payloadCorridorGui then safeDestroyVisual(self.payloadCorridorGui,"gui") end
+        if self.payload3DFolder then safeDestroyVisual(self.payload3DFolder,"folder") end
+        self.payloadCorridorGui,self.payloadCorridorLabel,self.payloadCorridorLines=nil,nil,nil
+        self.payload3DFolder,self.payload3DParts,self.payload3DCamera=nil,nil,nil
         self.payloadChargeStartClock,self.payloadCorridorPreview=nil,nil
         self.payloadStatusText="Payload 预览未开启（蓄力时显示）"
         return true
     end
 
-    local function placeCorridorSegment(line,a,b,color,thickness,camera)
-        local ok,sa,sb=pcall(function()
-            local pa,va=camera:WorldToViewportPoint(a)
-            local pb,vb=camera:WorldToViewportPoint(b)
-            return {X=pa.X,Y=pa.Y,Ok=va==true and (pa.Z or 1)>0.1},{X=pb.X,Y=pb.Y,Ok=vb==true and (pb.Z or 1)>0.1}
+    -- Single HUD TextLabel only (no Frame line pool, no per-frame allocation).
+    local function ensurePayloadHudGui(self)
+        if self.payloadCorridorGui and self.payloadCorridorLabel then
+            local okP,parent=pcall(function() return self.payloadCorridorGui.Parent end)
+            if okP and parent then return self.payloadCorridorLabel end
+        end
+        restoreIdentityForCleanup(self)
+        if self.payloadCorridorGui then safeDestroyVisual(self.payloadCorridorGui,"gui") end
+        self.payloadCorridorGui,self.payloadCorridorLabel=nil,nil
+        self:cleanupOrphanedPayloadPreview(nil,self.payload3DFolder)
+        local hidden=self.hiddenContainer and self:hiddenContainer()
+        if not hidden then return nil end
+        restoreIdentityForCleanup(self)
+        local createdScreen=nil
+        local ok,gui,label=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            createdScreen=screen
+            screen.Name="Obs832PayloadCorridor"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=951
+            screen.Archivable=false
+            local text=Instance.new("TextLabel")
+            text.Name="Info"
+            text.BackgroundTransparency=0.35
+            text.BackgroundColor3=Color3.fromRGB(10,28,52)
+            text.BorderSizePixel=0
+            text.TextSize=15
+            text.Font=Enum.Font.GothamBold
+            text.TextColor3=PAYLOAD_TEXT_BLUE
+            text.TextStrokeTransparency=0.5
+            text.AnchorPoint=Vector2.new(0.5,0.5)
+            text.Position=UDim2.fromScale(0.5,0.4)
+            text.Size=UDim2.fromOffset(480,28)
+            text.Visible=false
+            text.Parent=screen
+            screen.Parent=hidden
+            return screen,text
         end)
-        if not ok or not sa or not sb or not sa.Ok or not sb.Ok then
-            pcall(function() line.Visible=false end)
-            return
+        if not ok or not gui or not label then
+            if createdScreen then safeDestroyVisual(createdScreen,"gui") end
+            return nil
         end
-        local dx,dy=sb.X-sa.X,sb.Y-sa.Y
-        local len=math.sqrt(dx*dx+dy*dy)
-        if len<1 or len>5000 then
-            pcall(function() line.Visible=false end)
-            return
-        end
+        self.payloadCorridorGui,self.payloadCorridorLabel=gui,label
+        return label
+    end
+
+    local function setupPayloadPart(part,isBeam)
         pcall(function()
-            line.Position=UDim2.fromOffset((sa.X+sb.X)/2,(sa.Y+sb.Y)/2)
-            line.Size=UDim2.fromOffset(len,thickness or 2)
-            line.Rotation=math.deg(math.atan2(dy,dx))
-            line.BackgroundColor3=color
-            line.Visible=true
+            part.Name=isBeam and "PreviewBeam" or "PreviewPane"
+            part.Anchored=true
+            part.CanCollide=false
+            part.CanQuery=false
+            part.CanTouch=false
+            part.CastShadow=false
+            part.Massless=true
+            part.Archivable=false
+            if Enum.Material then
+                if isBeam and Enum.Material.Neon then part.Material=Enum.Material.Neon
+                elseif Enum.Material.SmoothPlastic then part.Material=Enum.Material.SmoothPlastic end
+            end
+            part.Color=isBeam and PAYLOAD_BLUE or PAYLOAD_BLUE_FILL
+            part.Transparency=1
         end)
+    end
+
+    local function ensurePayload3DPool(self)
+        local camera=S.Workspace and S.Workspace.CurrentCamera
+        if not camera then return nil end
+        if self.payload3DFolder and self.payload3DParts then
+            local okP,parent=pcall(function() return self.payload3DFolder.Parent end)
+            if okP and parent then
+                if parent~=camera then
+                    pcall(function() self.payload3DFolder.Parent=camera end)
+                end
+                self.payload3DCamera=camera
+                return self.payload3DParts
+            end
+            safeDestroyVisual(self.payload3DFolder,"folder")
+            self.payload3DFolder,self.payload3DParts,self.payload3DCamera=nil,nil,nil
+        end
+        -- Guarantee at most ONE 3D preview folder under camera before creating pool.
+        self:cleanupOrphanedPayloadPreview(self.payloadCorridorGui,nil)
+        restoreIdentityForCleanup(self)
+        local createdFolder=nil
+        local ok,folder,pool=pcall(function()
+            local f=Instance.new("Folder")
+            createdFolder=f
+            f.Name="Obs832Payload3D"
+            f.Archivable=false
+            local parts={}
+            for i=1,PAYLOAD_3D_COUNT do
+                local part=Instance.new("Part")
+                setupPayloadPart(part,i<=12)
+                part.Parent=f
+                parts[i]=part
+            end
+            f.Parent=camera
+            return f,parts
+        end)
+        if not ok or not folder or not pool then
+            if createdFolder then safeDestroyVisual(createdFolder,"folder") end
+            return nil
+        end
+        self.payload3DFolder,self.payload3DParts,self.payload3DCamera=folder,pool,camera
+        return pool
+    end
+
+    local function placeBeam3D(part,pA,pB,thickness,color,transparency)
+        local dx,dy,dz=pB.X-pA.X,pB.Y-pA.Y,pB.Z-pA.Z
+        local len=math.sqrt(dx*dx+dy*dy+dz*dz)
+        if len<0.05 then pcall(function() part.Transparency=1 end);return end
+        local mid=Vector3.new((pA.X+pB.X)*0.5,(pA.Y+pB.Y)*0.5,(pA.Z+pB.Z)*0.5)
+        pcall(function()
+            part.CFrame=CFrame.lookAt(mid,pB)
+            part.Size=Vector3.new(thickness,thickness,len)
+            part.Color=color
+            part.Transparency=transparency
+        end)
+    end
+
+    local function placePlate3D(part,center,way,sizeXY,thickness,color,transparency)
+        pcall(function()
+            part.CFrame=CFrame.lookAt(center,center+way*10)
+            part.Size=Vector3.new(sizeXY,sizeXY,thickness)
+            part.Color=color
+            part.Transparency=transparency
+        end)
+    end
+
+    local function hidePayload3DVisuals(self)
+        if self.payload3DParts then
+            for _,part in ipairs(self.payload3DParts) do
+                pcall(function() part.Transparency=1 end)
+            end
+        end
+        if self.payloadCorridorLabel then pcall(function() self.payloadCorridorLabel.Visible=false end) end
     end
 
     function R:computePayloadCorridorPreview(character,root)
@@ -10817,6 +10966,7 @@ return function(R)
             if ok then way=vec3Of(w) end
         end
         if not way then way=payloadWayFallback(dir) end
+        way=payloadUnitOr(way,Vector3.new(0,0,-1))
 
         local reach=nil
         if type(rules)=="table" and type(rules.Reach)=="function" then
@@ -10834,9 +10984,7 @@ return function(R)
             if ok then origin=vec3Of(o) end
         end
         if not origin then
-            local hf=Vector3.new(way.X,0,way.Z)
-            local hm=hf.Magnitude
-            local unitH=hm>0.001 and Vector3.new(hf.X/hm,0,hf.Z/hm) or Vector3.new(0,0,-1)
+            local unitH=payloadUnitOr(Vector3.new(way.X,0,way.Z),Vector3.new(0,0,-1))
             origin=rootPos+unitH*2.3+Vector3.new(0,1.2,0)
         end
 
@@ -10876,12 +11024,13 @@ return function(R)
             Power=power,Row=row,Way=way,Reach=reach,Origin=origin,
             Cooldown=tonumber(row.Cooldown) or (6+21*power),HitCount=hitCount,
             Mouth=row.Mouth,Flare=row.Flare,Side=tonumber(row.Side) or 0,
+            WidthFn=widthFn,
         }
     end
 
     function R:updatePayloadCorridor()
         if not self.settings.payloadCorridor then
-            if self.payloadCorridorGui or self.payloadChargeStartClock then self:stopPayloadCorridor() end
+            if self.payloadCorridorGui or self.payload3DFolder or self.payloadChargeStartClock then self:stopPayloadCorridor() end
             self.payloadStatusText="Payload 预览未开启（蓄力时显示）"
             return
         end
@@ -10889,7 +11038,7 @@ return function(R)
         if not character or not root then
             self.payloadChargeStartClock=nil
             self.payloadCorridorPreview=nil
-            hidePayloadCorridorLines(self)
+            hidePayload3DVisuals(self)
             self.payloadStatusText="Payload 预览：等待角色"
             return
         end
@@ -10902,99 +11051,68 @@ return function(R)
         if not (localFlag or tagFlag) then
             self.payloadChargeStartClock=nil
             self.payloadCorridorPreview=nil
-            hidePayloadCorridorLines(self)
-            self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示走廊"
+            hidePayload3DVisuals(self)
+            self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示 3D 蓝色走廊"
             return
         end
 
         local info=self:computePayloadCorridorPreview(character,root)
         self.payloadCorridorPreview=info
         if not info then
-            hidePayloadCorridorLines(self)
+            hidePayload3DVisuals(self)
             return
         end
-        local camera=S.Workspace.CurrentCamera
-        if not camera then return end
-        local _,lines,label=ensurePayloadCorridorGui(self)
-        if not lines then return end
 
-        local origin,way,reach=info.Origin,info.Way,info.Reach
-        local hf=Vector3.new(way.X,0,way.Z)
-        local hm=hf.Magnitude
-        local flatU=hm>0.001 and Vector3.new(hf.X/hm,0,hf.Z/hm) or Vector3.new(0,0,-1)
-        local right=Vector3.new(flatU.Z,0,-flatU.X)
-        local endCenter=origin+way*reach
-        local nL=origin-right*info.Mouth
-        local nR=origin+right*info.Mouth
-        local fL=endCenter-right*info.Flare
-        local fR=endCenter+right*info.Flare
-        local midCenter=origin+way*(reach*0.5)
-        local midHalf=info.Mouth+(info.Flare-info.Mouth)*math.clamp((reach*0.5)/math.max(info.Row.Range or reach,1),0,1)
-        local mL=midCenter-right*midHalf
-        local mR=midCenter+right*midHalf
-
-        local color
-        if info.Power>=0.985 then
-            color=Color3.fromRGB(255,215,70)
-        elseif info.HitCount>0 then
-            color=Color3.fromRGB(95,255,125)
-        else
-            color=Color3.fromRGB(95,220,255)
-        end
-        local dimColor=Color3.fromRGB(math.floor(color.R*0.65),math.floor(color.G*0.65),math.floor(color.B*0.65))
-
-        local pairsList={
-            {nL,fL,color,2.5},{nR,fR,color,2.5},{nL,nR,color,2},{fL,fR,color,2.5},
-            {origin,endCenter,dimColor,1.5},{mL,mR,dimColor,1.5},
-        }
-        if info.Side>0.05 then
-            local side=info.Side
-            local lnL,lfL=nL-right*side,fL-right*side
-            local rnR,rfR=nR+right*side,fR+right*side
-            pairsList[#pairsList+1]={lnL,lfL,dimColor,1.5}
-            pairsList[#pairsList+1]={lfL,fL,dimColor,1.5}
-            pairsList[#pairsList+1]={rnR,rfR,dimColor,1.5}
-            pairsList[#pairsList+1]={rfR,fR,dimColor,1.5}
-        end
-        for i=1,PAYLOAD_SEG_COUNT do
-            local line=lines[i]
-            local seg=pairsList[i]
-            if line and seg then
-                placeCorridorSegment(line,seg[1],seg[2],seg[3],seg[4],camera)
-            elseif line then
-                pcall(function() line.Visible=false end)
+        local parts=ensurePayload3DPool(self)
+        if parts then
+            local origin,way,reach=info.Origin,info.Way,info.Reach
+            local flatU=payloadUnitOr(Vector3.new(way.X,0,way.Z),Vector3.new(0,0,-1))
+            local right=payloadUnitOr(Vector3.new(-flatU.Z,0,flatU.X),Vector3.new(1,0,0))
+            local up=payloadUnitOr(payloadCrossVec(right,way),Vector3.new(0,1,0))
+            local widthFn=info.WidthFn or function(d) return payloadWidthAt(info.Row,d) end
+            local wNear=math.max(widthFn(0),1.2)
+            local wFar=math.max(widthFn(reach),1.2)
+            local fCenter=origin+way*reach
+            local corners={}
+            for i=1,4 do
+                local s=PAYLOAD_CORNER_SIGNS[i]
+                corners[i]=origin+right*(wNear*s[1])+up*(wNear*s[2])
+                corners[i+4]=fCenter+right*(wFar*s[1])+up*(wFar*s[2])
             end
+            for i=1,12 do
+                local edge=PAYLOAD_BOX_EDGES[i]
+                placeBeam3D(parts[i],corners[edge[1]],corners[edge[2]],0.28,PAYLOAD_BLUE,0.1)
+            end
+            local cA,cB=origin+way*(reach*0.35),origin+way*(reach*0.7)
+            placePlate3D(parts[13],cA,way,math.max(widthFn(reach*0.35),1.2)*2,0.08,PAYLOAD_BLUE_FILL,0.86)
+            placePlate3D(parts[14],cB,way,math.max(widthFn(reach*0.7),1.2)*2,0.08,PAYLOAD_BLUE_FILL,0.86)
+            placePlate3D(parts[15],fCenter,way,wFar*2,0.12,PAYLOAD_BLUE_FILL,0.78)
+            placePlate3D(parts[16],origin,way,1.3,1.3,PAYLOAD_BLUE,0.05)
         end
 
-        local labelText=string.format("Payload 蓄力 %d%% · 射程 %.0fm · 走廊内 %d 人 · 冷却约 %.1fs%s",math.floor(info.Power*100+0.5),info.Reach,info.HitCount,info.Cooldown,info.Side>0.05 and " · 含侧波" or "")
+        local label=ensurePayloadHudGui(self)
+        local labelText=string.format("Payload 蓄力 %d%% · 射程 %.0fm · 走廊内 %d 人 · 冷却约 %.1fs",math.floor(info.Power*100+0.5),info.Reach,info.HitCount,info.Cooldown)
         if label then
-            local okPos,tipPos=pcall(function() return camera:WorldToViewportPoint(origin+way*(reach*0.65)) end)
-            local tv=okPos and vec3Of(tipPos) or nil
-            if tv then
-                pcall(function()
-                    label.Position=UDim2.fromOffset(tv.X,tv.Y-18)
-                    label.Text=labelText
-                    label.TextColor3=color
-                    label.Visible=true
-                end)
-            else
-                pcall(function() label.Visible=false end)
-            end
+            pcall(function()
+                label.Text=labelText
+                label.TextColor3=PAYLOAD_TEXT_BLUE
+                label.Visible=true
+            end)
         end
         self.payloadStatusText=labelText
     end
 
     R:every("combat/payloadCorridor",0.03,function()
-        R:restoreEntryIdentity()
-        local ok,err=pcall(R.updatePayloadCorridor,R)
+        pcall(R.restoreEntryIdentity,R)
+        local ok=pcall(R.updatePayloadCorridor,R)
         if not ok then
-            local msg=tostring(err)
-            if msg:find("lacking capability",1,true) then
-                R.espForcePlayerGui=true
-                pcall(R.stopPayloadCorridor,R)
-            end
+            -- Never throw to R:Run (prevents releaseInputs / auto-off); hide preview parts on transient errors.
+            if R.payload3DParts then for _,p in ipairs(R.payload3DParts) do pcall(function() p.Transparency=1 end) end end
         end
     end,{})
+
+    -- Clean any orphaned Payload corridor GUIs left by v1.17.22 immediately on load.
+    pcall(function() R:cleanupOrphanedPayloadPreview() end)
 
     local priorHowitzerSetting=R.onSetting
     R.onSetting=function(self,name,value)
@@ -11009,7 +11127,7 @@ return function(R)
             if not value then
                 self:stopPayloadCorridor()
             else
-                self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示走廊"
+                self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示 3D 蓝色走廊"
             end
         end
     end
@@ -17478,7 +17596,7 @@ return function(R, MakeLibrary, InstallStatus)
         local text=tostring(R.payloadStatusText or "Payload 预览未开启（蓄力时显示）")
         if text~=lastPayloadText then lastPayloadText=text;pcall(function() payloadLabel:SetText(text) end) end
     end)
-    right:AddLabel("纯本地 GUI 绘制、零网络包、不改技能参数：按住 Payload 蓄力时（检测 PayloadLocal 属性或 Payload 标签），按共享模块 Combat.Payload 的 Held / Way / Reach / Width / Row 公式计算当前蓄力 Power、射程（含俯仰衰减）与有效宽度，画出主冲击波走廊四边轮廓、中轴线、半射程横线以及高蓄时的两侧横向冲击波（Side）范围线；状态实时显示蓄力百分比、射程、走廊内敌人数和预计冷却（6~27 秒，辅助判断蓄力档位）。走廊内有敌人为亮绿、空走廊为青色、满蓄为金色。松开蓄力立即隐藏线条，关闭开关或卸载直接销毁全部绘制实例。预览以镜头瞄准方向按共享公式计算，原生 Aimed 的细微修正以实机服务端判定为准。",true)
+    right:AddLabel("3D 蓝色体积走廊（已修复旧版画面线条/文字叠加残留问题）：按住 Payload 蓄力时，在 3D 场景里直接画出蓝色发光的冲击波走廊立体方管轮廓与半透明的蓝色横向截面，并固定显示单条蓝色信息条（蓄力百分比、射程、走廊内敌人数与预计冷却 6~27 秒）。预览零件挂在 Camera 下（不在 Workspace 根目录生成物体），关闭碰撞、关闭射线与空间查询（CanCollide/CanQuery/CanTouch=false）且 Anchored，不影响角色移动、不挡子弹、不发任何网络包、不改技能参数。固定 16 个零件循环复用、绝不每帧新建；关闭开关、松开蓄力或按 F8/End 立即隐藏或销毁清除，并自动清扫上一版残留的预览实例。数值按 Combat.Payload 共享公式计算，方向以镜头朝向为基准，实机以服务端判定为准。",true)
     right=tabs["移动与能力"]:AddRightGroupbox("飞行限制解除")
     toggle(right,"flightUseGear","解除飞行禁止（飞行时可拿枪 / 炸弹 / 近战）")
     right:AddLabel("仅本地角色在 Flying 状态下让 Inventory.Aloft 返回 false，服务端仍可能拒绝装备或开火；关闭 / 卸载 / 重生恢复原函数。",true)
@@ -17779,7 +17897,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.22-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.23-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
