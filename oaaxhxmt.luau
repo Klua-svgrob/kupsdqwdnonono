@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.14-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.15-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -10072,6 +10072,7 @@ return function(R)
     function R:stopMotion()
         self:stopNavigation();self:releaseGroundDrive()
         self.jumpHeld=false;self.jumpAt=nil
+        if self.stopWheelHeight then self:stopWheelHeight() end
     end
     local function manualDirection(camera)
         local forward=(rawHeld(Enum.KeyCode.W) and 1 or 0)-(rawHeld(Enum.KeyCode.S) and 1 or 0)
@@ -10209,6 +10210,148 @@ return function(R)
         if not ok then R.ledger:restore("vehicle");error(message,0) end
         R.carPatch,R.carRevision=car,R.revision
     end,{"vehicle","vehicleRideHeight","driftAssist"})
+
+    -- Independent per-wheel height: wraps Client/Vehicles/Body.SetWheels only for the current
+    -- vehicle Built of the local player (driver seat via Drive.GetCar, passenger seat via the
+    -- numeric Vehicle attribute + Presentation.Get(Id).Built). Body.SetWheels places wheel i at
+    -- body-space Spec.Mount - Vector3.new(0, ext[i], 0), so ext[i] - h raises wheel i by h studs.
+    local MAX_WHEEL_SLIDERS=16
+    R.wheelHeightMaxSliders=MAX_WHEEL_SLIDERS
+    R.wheelHeightCount=0
+    R.wheelHeightShownCount=0
+    R.wheelHeightStatusText="未开启 · 需在载具上开启（自动识别轮子数量）"
+    R.limits=R.limits or {}
+    for i=1,MAX_WHEEL_SLIDERS do R.limits["wheelHeight"..i]={-1,10} end
+
+    function R:stopWheelHeight()
+        self.wheelHeightBuilt=nil
+        self.wheelHeightCount=0
+        self.wheelHeightShownCount=0
+        self.wheelHeightActive=false
+        self.wheelHeightPendingSince=nil
+        if self.ledger and self.ledger.Groups and self.ledger.Groups.wheelHeight then
+            self.ledger:restore("wheelHeight")
+        end
+    end
+
+    function R:resolveWheelVehicle()
+        local character,humanoid=self:body()
+        if humanoid and humanoid.Health<=0 then return nil,0,false,"角色已死亡" end
+        local drive=self:module("Drive")
+        if drive and type(drive.GetCar)=="function" and type(drive.IsDriving)=="function" then
+            local ok,car,driving=pcall(function() return drive.GetCar(),drive.IsDriving() end)
+            if ok and driving and type(car)=="table" then
+                local built=type(car.Built)=="table" and car.Built or nil
+                local n=built and type(built.Wheels)=="table" and #built.Wheels or 0
+                if built and n>0 then return built,n,true,"驾驶位" end
+                return nil,0,true,"当前驾驶载具轮组准备中"
+            end
+        end
+        if character and type(character.GetAttribute)=="function" then
+            local okA,vid=pcall(character.GetAttribute,character,"Vehicle")
+            if okA and type(vid)=="number" then
+                local pres=self:module("VehiclePresentation")
+                if pres and type(pres.Get)=="function" then
+                    local okP,view=pcall(pres.Get,vid)
+                    if okP and type(view)=="table" and type(view.Built)=="table" then
+                        local built=view.Built
+                        local n=type(built.Wheels)=="table" and #built.Wheels or (type(view.Kind)=="table" and type(view.Kind.Wheels)=="table" and #view.Kind.Wheels or 0)
+                        if n>0 then return built,n,true,"乘客位" end
+                    end
+                end
+                return nil,0,true,"载具轮组准备中"
+            end
+        end
+        return nil,0,false,"未在载具上"
+    end
+
+    function R:ensureWheelHeightHook()
+        local bodyMod=self:module("VehicleBody")
+        if bodyMod==nil then return false,"等待载具外观模块（Body）就绪" end
+        if type(bodyMod)~="table" or type(bodyMod.SetWheels)~="function" then error("VehicleBody.SetWheels 接口缺失",0) end
+        if not (self.ledger.Groups and self.ledger.Groups.wheelHeight) then
+            local original=bodyMod.SetWheels
+            self.wheelHeightOriginal=original
+            self:patch("wheelHeight",bodyMod,"SetWheels",function(b,pose,ext,steer,spins,extra,...)
+                local target=R.wheelHeightBuilt
+                if R.running and R.settings.wheelHeight and target~=nil and b==target then
+                    local n=tonumber(R.wheelHeightShownCount) or 0
+                    if n>0 then
+                        local anyOffset=false
+                        for i=1,n do
+                            if (tonumber(R.settings["wheelHeight"..i]) or 0)~=0 then anyOffset=true;break end
+                        end
+                        if anyOffset then
+                            local out={}
+                            for i=1,n do
+                                local base=type(ext)=="table" and (tonumber(ext[i]) or 0) or (tonumber(ext) or 0)
+                                local h=math.clamp(tonumber(R.settings["wheelHeight"..i]) or 0,-1,10)
+                                out[i]=base-h
+                            end
+                            return original(b,pose,out,steer,spins,extra,...)
+                        end
+                    end
+                end
+                return original(b,pose,ext,steer,spins,extra,...)
+            end)
+        end
+        return true
+    end
+
+    function R:syncWheelHeight()
+        if not self.settings.wheelHeight then
+            if self.wheelHeightActive or self.wheelHeightBuilt~=nil or (self.ledger.Groups and self.ledger.Groups.wheelHeight) then
+                self:stopWheelHeight()
+            end
+            self.wheelHeightStatusText="未开启 · 需在载具上开启（自动识别轮子数量）"
+            return true
+        end
+        local built,count,inVehicle,why=self:resolveWheelVehicle()
+        if not inVehicle then
+            self:stopWheelHeight()
+            self.wheelHeightStatusText="不在载具上，已自动关闭"
+            self:off("wheelHeight","轮子高度仅在载具上开启，不在载具上已自动关闭")
+            return false
+        end
+        local okHook,hookErr=self:ensureWheelHeightHook()
+        if built and count>0 then
+            self.wheelHeightPendingSince=nil
+            self.wheelHeightCount=count
+            self.wheelHeightShownCount=math.min(count,MAX_WHEEL_SLIDERS)
+            self.wheelHeightBuilt=okHook and built or nil
+            self.wheelHeightActive=okHook==true
+            if not okHook then
+                self.wheelHeightStatusText=hookErr or "载具外观模块尚未就绪"
+            elseif count>MAX_WHEEL_SLIDERS then
+                self.wheelHeightStatusText=string.format("已适配：%d 个轮子（%s），滑块池上限 %d 个，仅前 %d 个生效",count,tostring(why),MAX_WHEEL_SLIDERS,MAX_WHEEL_SLIDERS)
+            else
+                self.wheelHeightStatusText=string.format("已适配当前载具：%d 个轮子（%s）· 显示 %d 个滑块",count,tostring(why),count)
+            end
+            return true
+        end
+        self.wheelHeightBuilt=nil
+        self.wheelHeightCount=0
+        self.wheelHeightShownCount=0
+        self.wheelHeightActive=false
+        self.wheelHeightPendingSince=self.wheelHeightPendingSince or os.clock()
+        if os.clock()-self.wheelHeightPendingSince>3 then
+            self:stopWheelHeight()
+            self.wheelHeightStatusText="当前载具没有可调轮子，已自动关闭"
+            self:off("wheelHeight","当前载具没有可调轮子（3 秒内未识别到轮组），已自动关闭")
+            return false
+        end
+        self.wheelHeightStatusText=okHook and "已就座，正在识别当前载具的轮子…" or tostring(hookErr or "载具轮组准备中")
+        return true
+    end
+
+    R:every("motion/wheelHeight",0.1,function()
+        local ok,message=pcall(R.syncWheelHeight,R)
+        if not ok then
+            pcall(R.stopWheelHeight,R)
+            R.wheelHeightStatusText="运行异常，已关闭并还原"
+            R:off("wheelHeight",tostring(message))
+        end
+    end)
     function R:stopNavigation()
         self.navigationToken=(self.navigationToken or 0)+1
         releaseNavKeys();releaseNativeMove()
@@ -11028,6 +11171,16 @@ return function(R)
             if self.settings.orientation then
                 local ok,message=pcall(self.updateOrientation,self)
                 if not ok then self:stopOrientation();error(message,0) end
+            end
+        elseif name=="wheelHeight" then
+            if value then
+                local ok,message=pcall(self.syncWheelHeight,self)
+                if not ok then
+                    self:stopWheelHeight();self.wheelHeightStatusText="开启失败，已自动关闭"
+                    self:off("wheelHeight",tostring(message))
+                end
+            else
+                self:stopWheelHeight();self.wheelHeightStatusText="未开启 · 需在载具上开启（自动识别轮子数量）"
             end
         end
     end
@@ -14196,6 +14349,43 @@ return function(R, MakeLibrary, InstallStatus)
     slider(left,"vehicleRideHeight","车身高度偏移（格，负=降低）",-0.5,1.5,2)
     local carLabel=left:AddLabel("等待驾驶",true)
     left:AddLabel("车身高度单独生效；动力 / 制动在启用强化时生效。只修改当前驾驶的模拟实例，退出 / 关闭 / F8 还原。",true)
+    left=tabs["载具"]:AddLeftGroupbox("独立轮子高度")
+    toggle(left,"wheelHeight","轮子高度")
+    local wheelStatusLabel=left:AddLabel("未开启 · 需在载具上开启（自动识别轮子数量）",true)
+    local wheelBox=left
+    local wheelSliders={}
+    local maxWheelSliders=16
+    for i=1,maxWheelSliders do
+        local obj=slider(wheelBox,"wheelHeight"..i,"轮子 "..i.." 高度",-1,10,1)
+        if obj.SetVisible then obj:SetVisible(false) end
+        wheelSliders[i]=obj
+    end
+    left:AddLabel("规则：只在载具上才能开启（驾驶位/乘客位均可），不在载具上自动关闭。开启后按当前车实际轮子数量显示对应数量滑块。正数抬高该轮子、负数降低（单位 studs，范围 -1~10，默认 0 原位），只调整该轮与车身的相对位置，不改整车悬挂弹簧。",true)
+    local lastWheelVis={}
+    for i=1,maxWheelSliders do lastWheelVis[i]=false end
+    local lastWheelText="未开启 · 需在载具上开启（自动识别轮子数量）"
+    local paintWheelUI=R.queue.owned(function(data)
+        for i=1,maxWheelSliders do
+            if data.vis[i]~=lastWheelVis[i] then
+                lastWheelVis[i]=data.vis[i]
+                wheelSliders[i]:SetVisible(data.vis[i])
+            end
+        end
+        if data.text~=lastWheelText then
+            lastWheelText=data.text
+            wheelStatusLabel:SetText(data.text)
+        end
+    end,"latest","832 wheelHeight UI")
+    local function syncWheelUI()
+        local on=R.settings.wheelHeight==true
+        local shown=math.clamp(math.floor(tonumber(R.wheelHeightShownCount) or 0),0,maxWheelSliders)
+        if not on then shown=0 end
+        local text=tostring(R.wheelHeightStatusText or (on and "正在识别当前载具的轮子" or "未开启 · 需在载具上开启（自动识别轮子数量）"))
+        local data={text=text,vis={}}
+        for i=1,maxWheelSliders do data.vis[i]=on and i<=shown end
+        paintWheelUI(data)
+    end
+    R:every("UI/wheelHeight",0.1,syncWheelUI)
     right=tabs["载具"]:AddRightGroupbox("定位")
     button(right,"最近载具位置",function()
         local _,_,root=R:body();assert(root,"等待角色")
@@ -14401,13 +14591,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.14-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.15-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,
@@ -14439,7 +14629,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         AnimationManager="Gameplay/AnimationManager",CustomAnimation="Gameplay/CustomAnimation",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
-        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",
+        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",VehicleBody="Client/Vehicles/Body",VehiclePresentation="Client/Vehicles/Presentation",
         Tasks="Client/Tasks",TaskDefs="Gameplay/Progression/Tasks",Heist="Client/Heist",HeistRules="Gameplay/World/Heist",
         Loot="Client/Loot",Lock="Client/Lockpick",LockRing="Client/Lockpick/Ring",LockRules="Gameplay/World/Lockpick",
         Pocket="Client/Pickpocket",PocketBar="Client/Pickpocket/Bar",PocketRules="Gameplay/World/Pickpocket",
@@ -14631,7 +14821,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","wheelHeight"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
@@ -14644,7 +14834,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight"}) do self.ledger:restore(group) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
