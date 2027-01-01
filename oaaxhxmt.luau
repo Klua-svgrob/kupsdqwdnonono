@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.21-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.22-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -7795,6 +7795,7 @@ return function(R)
         self.actorSlots,self.markerSlots={}, {}
         if self.fovGui then pcall(function() self.fovGui:Destroy() end);self.fovGui=nil;self.fovRing=nil end
         if self.wallGui then pcall(function() self.wallGui:Destroy() end);self.wallGui=nil;self.wallLine=nil;self.wallText=nil end
+        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end);self.payloadCorridorGui=nil;self.payloadCorridorLines=nil;self.payloadCorridorLabel=nil end
     end
     local function ensureActorSlot(index)
         local slot=R.actorSlots[index]
@@ -10215,271 +10216,785 @@ return function(R)
     -- CharacterId is the numeric model attribute Character:GetAttribute("CharacterId")
     -- (cross-confirmed in source 0118 L68 / Ragdoll.luau L5047 & L5174 and ohdump RagdollStateResync 86 / 107).
     R.limits=R.limits or {}
-    R.limits.howitzerRange={15,250}
-    R.limits.howitzerDelay={80,600}
+    R.limits.howitzerRange={15,80}
+    R.values.howitzerMode={"准星最近","距离最近"}
 
-    local function howitzerNow(self)
-        if type(self.howitzerClock)=="function" then
-            local ok,t=pcall(self.howitzerClock)
-            if ok and C.finite(t) then return t end
+    -- Extra module loader for Bomb Site modules absent from the 2026-12-24
+    -- scripts.json snapshot index (never added to R.paths so snapshot-index
+    -- contracts stay intact). Standard require() shares the exact module table
+    -- returned to Client.Howitzer / Client.Payload by Roblox's require cache.
+    local extraModuleCache,extraModuleLoading,extraModuleRetry={},{},{}
+    function R:findComponentModule(relative)
+        if type(relative)~="string" or relative=="" then return nil end
+        local ok,inst=pcall(function()
+            local rsRoot=S.RS or S.ReplicatedStorage
+            local node=rsRoot and rsRoot:FindFirstChild("Shared")
+            node=node and node:FindFirstChild("Components")
+            for part in relative:gmatch("[^/]+") do
+                node=node and node:FindFirstChild(part)
+            end
+            return node
+        end)
+        if not ok or not inst then return nil end
+        local okM,isMod=pcall(function() return inst:IsA("ModuleScript") end)
+        if okM and isMod==false then return nil end
+        return inst
+    end
+    function R:extraModule(key,relative)
+        if type(self.powerModules)=="table" and self.powerModules[key]~=nil then return self.powerModules[key] end
+        if extraModuleCache[key]~=nil then return extraModuleCache[key] end
+        if type(relative)~="string" then return nil end
+        local now=os.clock()
+        if extraModuleLoading[key] or (extraModuleRetry[key] and now<extraModuleRetry[key]) then return nil end
+        local inst=self:findComponentModule(relative)
+        if not inst then
+            extraModuleRetry[key]=now+3
+            return nil
+        end
+        extraModuleLoading[key]=true
+        local started=pcall(function()
+            task.spawn(function()
+                local okReq,result=pcall(require,inst)
+                extraModuleLoading[key]=nil
+                if okReq and type(result)=="table" then
+                    extraModuleCache[key]=result
+                else
+                    extraModuleRetry[key]=os.clock()+3
+                end
+            end)
+        end)
+        if not started then
+            extraModuleLoading[key]=nil
+            extraModuleRetry[key]=now+3
+        end
+        return extraModuleCache[key]
+    end
+
+    local function skillLocalClock(self,field)
+        if type(self[field])=="function" then
+            local ok,v=pcall(self[field])
+            if ok and C.finite(v) then return v end
         end
         return os.clock()
     end
-
-    local function howitzerAttrNumber(inst,key)
-        if inst==nil or type(inst.GetAttribute)~="function" then return nil end
-        local ok,v=pcall(function() return inst:GetAttribute(key) end)
-        if ok and type(v)=="number" and v==v and math.abs(v)<1e12 then return v end
-        return nil
-    end
-
-    local function howitzerCharacterId(model,hum)
-        local cid=howitzerAttrNumber(model,"CharacterId")
-        if cid and cid>0 then return cid end
-        cid=howitzerAttrNumber(hum,"CharacterId")
-        if cid and cid>0 then return cid end
-        return nil
-    end
-
-    local function howitzerModelAlive(model,hum)
-        if model==nil or model.Parent==nil then return false end
-        if hum~=nil and type(hum.Health)=="number" and hum.Health<=0 then return false end
-        local okDead,dead=pcall(function() return model:GetAttribute("Dead") end)
-        if okDead and dead==true then return false end
-        return true
-    end
-
-    local function howitzerVecPos(v)
+    local function vec3Of(v)
         if v==nil then return nil end
         local ok,x,y,z=pcall(function() return tonumber(v.X),tonumber(v.Y),tonumber(v.Z) end)
-        if ok and x and y and z then return x,y,z end
+        if not ok or not (C.finite(x) and C.finite(y) and C.finite(z)) then return nil end
+        return Vector3.new(x,y,z)
+    end
+    local function vecPos(part)
+        if not part then return nil end
+        local ok,p=pcall(function() return part.Position end)
+        if not ok then return nil end
+        return vec3Of(p)
+    end
+    local function attrOf(model,key)
+        if not model or type(model.GetAttribute)~="function" then return nil end
+        local ok,v=pcall(function() return model:GetAttribute(key) end)
+        if ok then return v end
         return nil
     end
+    local function numAttr(model,key)
+        local n=tonumber(attrOf(model,key))
+        if n and C.finite(n) then return n end
+        return nil
+    end
+    local function rootOfModel(model)
+        if not model or type(model.FindFirstChild)~="function" then return nil end
+        local ok,part=pcall(function() return model:FindFirstChild("HumanoidRootPart") end)
+        if ok and part then return part end
+        return nil
+    end
+    local function flatDirBetween(fromPos,toPos)
+        local dx,dz=toPos.X-fromPos.X,toPos.Z-fromPos.Z
+        local len=math.sqrt(dx*dx+dz*dz)
+        if len<0.05 then return nil end
+        return Vector3.new(dx/len,0,dz/len)
+    end
 
-    function R:selectHowitzerTarget(character,root)
+    -- ================= Howitzer (#4) true rush tracking =================
+    -- Source-verified facts (live Client.Howitzer / Client.Howitzer.Motion /
+    -- Gameplay.Combat.Howitzer read via read-only game bridge):
+    --   Press sends Network:Send("Howitzer", {T=ServerTimeNow, D=Motion.Aim(...).Look, Cut?})
+    --   after Motion.Aim(Character, pos) returns (flatLook, targetRootPart|nil, heightFactor).
+    --   Motion.Dash drives root with BodyVelocity named "Howitzer" only AFTER Coil
+    --   (0.24s); native Reach() box/raycast contact sets u44 and next step sends
+    --   {T=Key, Hit=CharacterId, C=now, E=contactStamp} then immediately calls Land
+    --   (Phase="Catch"); a whiff sends {Stop=true, T=Key} and enters Miss.
+    --   Server confirms Catch via HowitzerFX Kind="Catch" (Target Model), then Blast.
+    -- Therefore we never rewrite/forge Hit or Stop and never teleport CFrame:
+    --   1) hook Motion.Aim so Look, Guide target (u34) and outgoing D all point at target;
+    --   2) safety net in Network.Send clones only {T,D} lunge start packet's D field;
+    --   3) during Dash only (native horizontal speed >= 50), steer BodyVelocity.Velocity
+    --      and AssemblyLinearVelocity horizontal direction toward live target position
+    --      while keeping native speed magnitude (capped 230) and native Y velocity;
+    --   4) the instant native {Hit} or {Stop} leaves Network.Send, drop our steering
+    --      session so Catch slide / Miss stumble / Blast belong 100% to native code.
+    local HOWITZER_STEER_WINDOW=0.62
+    local HOWITZER_MIN_DASH_SPEED=50
+    local HOWITZER_SPEED_CAP=230
+
+    local function howitzerEntryGeometryValid(self,entry,character,rootPos,maxRange)
+        if type(entry)~="table" or entry.Friendly==true then return false end
+        local model=entry.Model
+        if not model or model==character then return false end
+        local okP,parent=pcall(function() return model.Parent end)
+        if not okP or parent==nil then return false end
+        if entry.Humanoid then
+            local okH,hp=pcall(function() return entry.Humanoid.Health end)
+            if okH and hp~=nil and hp<=0 then return false end
+        end
+        if attrOf(model,"Dead")==true or attrOf(model,"Grabbed")==true or attrOf(model,"ForceField")==true or attrOf(model,"Cloaked")==true then return false end
+        local cid=tonumber(attrOf(model,"CharacterId"))
+        if not cid or not C.finite(cid) then return false end
+        local targetRoot=entry.Root or rootOfModel(model)
+        local tpos=vecPos(targetRoot)
+        if not tpos or not rootPos then return false end
+        local dx,dz=tpos.X-rootPos.X,tpos.Z-rootPos.Z
+        local flatDist=math.sqrt(dx*dx+dz*dz)
+        local dy=tpos.Y-rootPos.Y
+        if flatDist>maxRange+1e-6 then return false end
+        -- Native Howitzer.Motion.Aim height gate (Tuning.Close/Tuning.Range curve).
+        if math.abs(dy)>2.25+0.26*math.max(flatDist,1) then return false end
+        return true,{Model=model,Root=targetRoot,Pos=tpos,Cid=cid,Distance=flatDist}
+    end
+
+    function R:selectHowitzerRushTarget(character,root)
+        if not character then
+            local c,_,r=self:body()
+            character=c
+            if not root then root=r end
+        end
+        if not character then return nil end
+        if not root then local _,_,r=self:body();root=r end
+        local rootPos=vecPos(root)
+        if not rootPos then return nil end
+        local maxRange=tonumber(self.settings.howitzerRange) or 45
+        local mode=self.settings.howitzerMode=="距离最近" and "距离最近" or "准星最近"
         local camera=S.Workspace.CurrentCamera
-        if not camera or not root then return nil end
-        local rx,ry,rz=howitzerVecPos(root.Position)
-        if not rx then return nil end
-        local maxRange=tonumber(self.settings.howitzerRange) or 60
-        local cx,cy=400,300
-        local okVp,vx,vy=pcall(function() local vp=camera.ViewportSize;return vp and vp.X,vp and vp.Y end)
-        if okVp and type(vx)=="number" and type(vy)=="number" then cx,cy=vx*0.5,vy*0.5 end
-        local best,bestPixels=nil,math.huge
+        local centerX,centerY=0,0
+        if mode=="准星最近" and camera then
+            local okVp,vp=pcall(function() return camera.ViewportSize end)
+            if okVp and vp and tonumber(vp.X) and tonumber(vp.Y) then
+                centerX,centerY=tonumber(vp.X)/2,tonumber(vp.Y)/2
+            end
+        end
+        local best,bestScore=nil,math.huge
         for _,entry in ipairs(self.actors or {}) do
-            local model=type(entry)=="table" and entry.Model or nil
-            local eroot=type(entry)=="table" and (entry.Root or (model and type(model.FindFirstChild)=="function" and model:FindFirstChild("HumanoidRootPart"))) or nil
-            local hum=type(entry)=="table" and (entry.Humanoid or (model and type(model.FindFirstChildOfClass)=="function" and model:FindFirstChildOfClass("Humanoid"))) or nil
-            local okCandidate=model~=nil and model~=character and eroot~=nil and hum~=nil and howitzerModelAlive(model,hum)
-            if okCandidate and self.settings.teamCheck~=false and not entry.NPC and entry.Friendly==true then okCandidate=false end
-            if okCandidate then
-                local px,py,pz=howitzerVecPos(eroot.Position)
-                if not px then
-                    okCandidate=false
+            local ok,rec=howitzerEntryGeometryValid(self,entry,character,rootPos,maxRange)
+            if ok then
+                local score=nil
+                if mode=="距离最近" or not camera or type(camera.WorldToViewportPoint)~="function" then
+                    score=rec.Distance
                 else
-                    local dx,dy,dz=px-rx,py-ry,pz-rz
-                    local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
-                    if distance>maxRange then okCandidate=false end
-                    if okCandidate then
-                        local cid=howitzerCharacterId(model,hum)
-                        if not cid then
-                            okCandidate=false
-                        else
-                            local ok,screenPos,onScreen=pcall(function() return camera:WorldToViewportPoint(eroot.Position) end)
-                            if ok and screenPos and onScreen~=false and (screenPos.Z==nil or screenPos.Z>0) then
-                                local ox,oy=screenPos.X-cx,screenPos.Y-cy
-                                local pixels=math.sqrt(ox*ox+oy*oy)
-                                if pixels<bestPixels then
-                                    bestPixels=pixels
-                                    best={Model=model,Root=eroot,Humanoid=hum,Cid=cid,Name=(type(model.Name)=="string" and model.Name~="" and model.Name) or "目标",NPC=entry.NPC==true,Distance=distance}
-                                end
-                            else
-                                okCandidate=false
-                            end
+                    local okS,sp,onScreen=pcall(function() return camera:WorldToViewportPoint(rec.Pos) end)
+                    if okS and onScreen==true then
+                        local sv=vec3Of(sp)
+                        if sv and sv.Z>0 then
+                            local dx,dy=sv.X-centerX,sv.Y-centerY
+                            score=math.sqrt(dx*dx+dy*dy)
                         end
                     end
+                end
+                if score and score<bestScore then
+                    bestScore=score
+                    best=rec
                 end
             end
         end
         return best
     end
 
-    function R:howitzerLockedCid()
-        local s=self.howitzerState
-        local t=s and s.Target or nil
-        if not t or not t.Model then return nil end
-        local hum=t.Humanoid
-        if not howitzerModelAlive(t.Model,hum) then return nil end
-        local character,_,root=self:body()
-        local maxRange=tonumber(self.settings.howitzerRange) or 60
-        if root and t.Root then
-            local rx,ry,rz=howitzerVecPos(root.Position)
-            local ok,pos=pcall(function() return t.Root.Position end)
-            local tx,ty,tz=howitzerVecPos(ok and pos or nil)
-            if rx and tx then
-                local dx,dy,dz=tx-rx,ty-ry,tz-rz
-                if math.sqrt(dx*dx+dy*dy+dz*dz)>maxRange+15 then return nil end
+    local function liveHowitzerTargetPos(target)
+        if not target or not target.Model then return nil end
+        local root=rootOfModel(target.Model) or target.Root
+        local p=vecPos(root)
+        if p then
+            target.Root=root
+            target.Pos=p
+        end
+        return target.Pos
+    end
+
+    local function howitzerLockedTargetUsable(target,character)
+        if type(target)~="table" or not target.Model or target.Model==character then return false end
+        local okP,parent=pcall(function() return target.Model.Parent end)
+        if not okP or parent==nil then return false end
+        if type(target.Model.FindFirstChildOfClass)=="function" then
+            local okH,hum=pcall(function() return target.Model:FindFirstChildOfClass("Humanoid") end)
+            if okH and hum then
+                local okHp,hp=pcall(function() return hum.Health end)
+                if okHp and hp~=nil and hp<=0 then return false end
             end
         end
-        return howitzerCharacterId(t.Model,hum)
+        if attrOf(target.Model,"Dead")==true or attrOf(target.Model,"Grabbed")==true or attrOf(target.Model,"ForceField")==true or attrOf(target.Model,"Cloaked")==true then return false end
+        local cid=tonumber(attrOf(target.Model,"CharacterId"))
+        if not cid or not C.finite(cid) then return false end
+        return liveHowitzerTargetPos(target)~=nil
     end
 
-    function R:beginHowitzerSession(T,now)
-        local character,humanoid,root=self:body()
-        local target=(character and root) and self:selectHowitzerTarget(character,root) or nil
-        self.howitzerState={T=T,StartAt=now,LastStartSeen=now,Target=target,Character=character,NativeHitSent=false,AutoSent=false,ReplaceSent=false}
-        if target then
-            self.howitzerStatusText=("Howitzer 锁定：%s (ID %s · %dm)"):format(target.Name,tostring(target.Cid),math.floor(target.Distance+0.5))
-        else
-            self.howitzerStatusText=("Howitzer 本次突进屏幕前 %dm 内未找到可锁定目标"):format(math.floor((tonumber(self.settings.howitzerRange) or 60)+0.5))
+    local function makeHowitzerMotionAimWrapper(self,priorAim,motionTable)
+        return function(...)
+            local pack=table.pack(...)
+            if self.settings.howitzerGrab and self.running then
+                local ok,dirFlat,rootPart,hf,target=pcall(function()
+                    local character=(pack[1]==motionTable) and pack[2] or pack[1]
+                    local myChar,_,myRoot=self:body()
+                    if not character or character~=myChar or not myRoot then return nil end
+                    local picked=self:selectHowitzerRushTarget(character,myRoot)
+                    if not picked then return nil end
+                    local rootPos=vecPos(myRoot)
+                    local tpos=liveHowitzerTargetPos(picked) or picked.Pos
+                    if not rootPos or not tpos then return nil end
+                    local flat=flatDirBetween(rootPos,tpos)
+                    if not flat then return nil end
+                    local d=(tpos-rootPos).Magnitude
+                    local heightFactor=math.clamp((tpos.Y-rootPos.Y)/math.max(d,1),-0.22,0.25)
+                    return flat,picked.Root,heightFactor,picked
+                end)
+                if ok and dirFlat and rootPart then
+                    self.howitzerAimPick={Target=target,At=skillLocalClock(self,"howitzerClock")}
+                    return dirFlat,rootPart,hf
+                end
+            end
+            return priorAim(table.unpack(pack,1,pack.n))
         end
-        return self.howitzerState
     end
 
-    function R:handleHowitzerOutgoing(payload)
-        if type(payload)~="table" then return nil end
-        -- Native grabbed-target hit packet {E, T, C, Hit=CharacterId}
-        if type(payload.Hit)=="number" then
-            local s=self.howitzerState
-            local sameCast=s~=nil and (type(payload.T)~="number" or type(s.T)~="number" or math.abs(payload.T-s.T)<0.5)
-            if sameCast then
-                s.NativeHitSent=true
-                if self.settings.howitzerReplace~=false then
-                    local cid=self:howitzerLockedCid()
-                    if cid and cid~=payload.Hit then
-                        local copy=table.clone(payload)
-                        copy.Hit=cid
-                        s.ReplaceSent=true
-                        local nm=tostring(s.Target and s.Target.Name or "目标")
-                        self.howitzerStatusText=("Howitzer 原生命中包已改写目标 → %s (ID %s)"):format(nm,tostring(cid))
-                        return "forward_copy",copy
+    local function makeHowitzerNetworkSendWrapper(self,priorSend,network)
+        return function(...)
+            local pack=table.pack(...)
+            local colon=pack[1]==network
+            local ch=colon and pack[2] or pack[1]
+            local payload=colon and pack[3] or pack[2]
+            if self.settings.howitzerGrab and self.running and ch=="Howitzer" and type(payload)=="table" then
+                local now=skillLocalClock(self,"howitzerClock")
+                if payload.Hit~=nil then
+                    -- Native Reach found a target and Land() runs immediately after
+                    -- this send returns: stop steering velocity right now.
+                    local rush=self.howitzerRush
+                    if rush and (payload.T==nil or payload.T==rush.Key) then
+                        self.howitzerRush=nil
+                        self.howitzerStatusText="Howitzer：原生已撞到目标 · 交由原生抓取爆炸"
+                    end
+                    self.howitzerLastHitAt=now
+                elseif payload.Stop~=nil then
+                    local rush=self.howitzerRush
+                    if rush and (payload.T==nil or payload.T==rush.Key) then
+                        self.howitzerRush=nil
+                        self.howitzerStatusText="Howitzer：本次原生突进未抓到 · 已交还原生"
+                    end
+                elseif payload.Turn==nil and type(payload.T)=="number" and vec3Of(payload.D)~=nil then
+                    local ok,copy=pcall(function()
+                        local character,_,root=self:body()
+                        if not character or not root then return nil end
+                        local rootPos=vecPos(root)
+                        if not rootPos then return nil end
+                        local target=nil
+                        local pick=self.howitzerAimPick
+                        if pick and type(pick.At)=="number" and now-pick.At>=0 and now-pick.At<0.5 and howitzerLockedTargetUsable(pick.Target,character) then
+                            target=pick.Target
+                        else
+                            target=self:selectHowitzerRushTarget(character,root)
+                        end
+                        if not target or not howitzerLockedTargetUsable(target,character) then
+                            self.howitzerRush=nil
+                            self.howitzerStatusText=("Howitzer：%d 格内无可抓目标 · 按原生方向突进"):format(math.floor(tonumber(self.settings.howitzerRange) or 45))
+                            return nil
+                        end
+                        local tpos=liveHowitzerTargetPos(target) or target.Pos
+                        local dirFlat=tpos and flatDirBetween(rootPos,tpos) or nil
+                        if not dirFlat then return nil end
+                        local clone=table.clone(payload)
+                        clone.D=dirFlat
+                        self.howitzerRush={Character=character,Target=target,Key=payload.T,StartAt=now,LastPos=tpos}
+                        self.howitzerStatusText=("Howitzer：锁定 %s（%.1f 格）· 冲脸自瞄追踪中"):format(tostring(target.Model.Name or "目标"),tonumber(target.Distance) or 0)
+                        return clone
+                    end)
+                    if ok and copy then
+                        pack[colon and 3 or 2]=copy
                     end
                 end
             end
-            return nil
+            return priorSend(table.unpack(pack,1,pack.n))
         end
-        -- Lunge / direction packet {D = Vector3, T = number} (not Turn-only steering)
-        if payload.Hit==nil and type(payload.T)=="number" and C.finite(payload.T) and payload.D~=nil then
-            local now=howitzerNow(self)
-            local s=self.howitzerState
-            if s==nil or s.T~=payload.T or (now-(s.LastStartSeen or s.StartAt or now))>3 then
-                self:beginHowitzerSession(payload.T,now)
-            else
-                s.LastStartSeen=now
-            end
-        end
-        return nil
     end
 
     function R:ensureHowitzerGrabHook()
-        local okMod,network=pcall(function() return self:module("Network") end)
-        if not okMod or type(network)~="table" or type(network.Send)~="function" then
-            return false,"Network 模块未就绪"
-        end
-        if self.howitzerNetwork==network and self.howitzerHookRef~=nil and network.Send==self.howitzerHookRef then
-            return true
-        end
-        if self.ledger then self.ledger:restore("howitzerGrab") end
-        local nativeSend=network.Send
-        local selfRef=self
-        local function wrappedSend(a1,a2,a3,a4,a5)
-            local networkSelf,channel,payload,extra1,extra2
-            if a1==network then
-                networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
-            else
-                networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
-            end
-            local function forward(ch,pl)
-                if networkSelf~=nil then return nativeSend(networkSelf,ch,pl,extra1,extra2) end
-                return nativeSend(ch,pl,extra1,extra2)
-            end
-            if channel~="Howitzer" or type(payload)~="table" or selfRef.howitzerSelfSending then
-                return forward(channel,payload)
-            end
-            if selfRef.settings.howitzerGrab then
-                local ok,res,newPayload=pcall(function() return selfRef:handleHowitzerOutgoing(payload) end)
-                if ok and res=="forward_copy" and type(newPayload)=="table" then
-                    return forward(channel,newPayload)
-                end
-                if not ok then
-                    selfRef.howitzerStatusText="Howitzer 拦截异常，已原样放行："..tostring(res)
+        if not self.ledger then return end
+        local network=self:module("Network")
+        if type(network)=="table" and type(network.Send)=="function" then
+            local needSend=self.howitzerNetworkRef~=network or network.Send~=self.howitzerHookRef
+            if needSend then
+                pcall(function() self.ledger:restore("howitzerGrab") end)
+                self.howitzerNetworkRef,self.howitzerHookRef,self.howitzerOriginalSend=nil,nil,nil
+                local priorSend=network.Send
+                local wrapped=makeHowitzerNetworkSendWrapper(self,priorSend,network)
+                local okPatch=pcall(function() self:patch("howitzerGrab",network,"Send",wrapped) end)
+                if okPatch and network.Send==wrapped then
+                    self.howitzerNetworkRef=network
+                    self.howitzerHookRef=network.Send
+                    self.howitzerOriginalSend=priorSend
                 end
             end
-            return forward(channel,payload)
         end
-        local okPatch,err=pcall(function() self:patch("howitzerGrab",network,"Send",wrappedSend) end)
-        if not okPatch then return false,tostring(err) end
-        self.howitzerNetwork=network
-        self.howitzerNativeSend=nativeSend
-        self.howitzerHookRef=wrappedSend
-        return true
+        local motion=self:extraModule("HowitzerMotion","Client/Howitzer/Motion")
+        if type(motion)=="table" and type(motion.Aim)=="function" then
+            local needAim=self.howitzerMotionRef~=motion or motion.Aim~=self.howitzerAimHookRef
+            if needAim then
+                pcall(function() self.ledger:restore("howitzerAim") end)
+                self.howitzerMotionRef,self.howitzerAimHookRef,self.howitzerOriginalAim=nil,nil,nil
+                local priorAim=motion.Aim
+                local wrappedAim=makeHowitzerMotionAimWrapper(self,priorAim,motion)
+                local okAim=pcall(function() self:patch("howitzerAim",motion,"Aim",wrappedAim) end)
+                if okAim and motion.Aim==wrappedAim then
+                    self.howitzerMotionRef=motion
+                    self.howitzerAimHookRef=motion.Aim
+                    self.howitzerOriginalAim=priorAim
+                end
+            end
+        end
+    end
+
+    function R:clearHowitzerRush()
+        self.howitzerRush=nil
+        self.howitzerAimPick=nil
     end
 
     function R:stopHowitzerGrab()
-        self.howitzerState=nil
-        self.howitzerSelfSending=false
-        self.howitzerHookRef=nil
-        self.howitzerNativeSend=nil
-        self.howitzerNetwork=nil
-        if self.ledger then pcall(function() self.ledger:restore("howitzerGrab") end) end
-        self.howitzerStatusText="Howitzer 抓取已关闭"
+        if self.ledger then
+            pcall(function() self.ledger:restore("howitzerGrab") end)
+            pcall(function() self.ledger:restore("howitzerAim") end)
+        end
+        self.howitzerNetworkRef,self.howitzerHookRef,self.howitzerOriginalSend=nil,nil,nil
+        self.howitzerMotionRef,self.howitzerAimHookRef,self.howitzerOriginalAim=nil,nil,nil
+        self.howitzerRush,self.howitzerAimPick,self.howitzerLastHitAt=nil,nil,nil
+        self.howitzerStatusText="Howitzer 冲脸自瞄未开启"
         return true
     end
 
-    R:every("combat/howitzerGrab",0.03,function()
-        local ok,err=pcall(function()
-            if not R.settings.howitzerGrab then
-                if R.howitzerState~=nil or R.howitzerHookRef~=nil then R:stopHowitzerGrab() end
-                return
+    function R:updateHowitzerRush()
+        local rush=self.howitzerRush
+        if not self.settings.howitzerGrab or not self.running then
+            if rush then self:clearHowitzerRush() end
+            return
+        end
+        if not rush then return end
+        local now=skillLocalClock(self,"howitzerClock")
+        local elapsed=now-rush.StartAt
+        local character,_,bodyRoot=self:body()
+        if not character or character~=rush.Character or not bodyRoot or elapsed<0 or elapsed>=HOWITZER_STEER_WINDOW then
+            self.howitzerRush=nil
+            self.howitzerAimPick=nil
+            return
+        end
+        if attrOf(character,"Grabbing")==true or attrOf(character,"Grabbed")==true or attrOf(character,"Ragdolled")==true or attrOf(character,"Dead")==true then
+            self.howitzerRush=nil
+            self.howitzerStatusText="Howitzer：角色进入抓取/受控状态 · 已交还原生"
+            return
+        end
+        if not howitzerLockedTargetUsable(rush.Target,character) then
+            self.howitzerRush=nil
+            self.howitzerStatusText="Howitzer：锁定目标已失效 · 已停止追踪干预"
+            return
+        end
+        local targetPos=liveHowitzerTargetPos(rush.Target) or rush.LastPos
+        local rootPos=vecPos(bodyRoot)
+        if not rootPos or not targetPos then return end
+        rush.LastPos=targetPos
+
+        local okBv,bv=pcall(function() return bodyRoot:FindFirstChild("Howitzer") end)
+        if not okBv or not bv then return end
+        local okIsa,isBv=pcall(function() return bv:IsA("BodyVelocity") end)
+        if not okIsa or not isBv then return end
+        local okV,rawVel=pcall(function() return bv.Velocity end)
+        local vel=okV and vec3Of(rawVel) or nil
+        if not vel then return end
+        local flatSpeed=math.sqrt(vel.X*vel.X+vel.Z*vel.Z)
+        -- Before Coil finishes or during tiny ramp steps, native velocity is small;
+        -- never accelerate it from standstill, only redirect once native dash is moving.
+        if flatSpeed<HOWITZER_MIN_DASH_SPEED then return end
+        local dirFlat=flatDirBetween(rootPos,targetPos)
+        if not dirFlat then return end
+        local speed=math.min(flatSpeed,HOWITZER_SPEED_CAP)
+        local newVel=Vector3.new(dirFlat.X*speed,vel.Y,dirFlat.Z*speed)
+        pcall(function() bv.Velocity=newVel end)
+        pcall(function() bodyRoot.AssemblyLinearVelocity=newVel end)
+        local dist=(targetPos-rootPos).Magnitude
+        self.howitzerStatusText=("Howitzer：物理追踪逼近 %s（剩 %.1f 格 · 速度 %.0f）"):format(tostring(rush.Target.Model.Name or "目标"),dist,speed)
+    end
+
+    R:every("combat/howitzerGrab",0.2,function()
+        if not R.settings.howitzerGrab then
+            if R.howitzerHookRef or R.howitzerAimHookRef or R.howitzerRush then pcall(R.stopHowitzerGrab,R) end
+            R.howitzerStatusText="Howitzer 冲脸自瞄未开启"
+            return
+        end
+        R:restoreEntryIdentity()
+        local ok=pcall(R.ensureHowitzerGrabHook,R)
+        if ok and R.settings.howitzerGrab and (R.howitzerStatusText==nil or R.howitzerStatusText=="Howitzer 冲脸自瞄未开启") then
+            R.howitzerStatusText="Howitzer 冲脸自瞄待命 · 按原生键释放自动锁人"
+        end
+    end,{"howitzerGrab"})
+
+    R:every("combat/howitzerRush",0.016,function()
+        local ok=pcall(R.updateHowitzerRush,R)
+        if not ok then pcall(R.clearHowitzerRush,R) end
+    end,{})
+
+    -- ================= Payload (#3) shockwave corridor preview =================
+    -- Source-verified Combat.Payload (shared module):
+    --   Held(elapsed,lost,rig): clamp((elapsed+min(max(lost,0)*0.0125,0.75)-0.28)/2.72,0,1) capped by mastery LEVELS
+    --   TAP -> FULL: Range 30->137, Mouth 3->7, Flare 13->48, Side 0->34, Cooldown 6->27, Stamina 10->42
+    --   Way(dir,ref): horizontal unit of ref, pitch clamped [-62deg, +78deg]
+    --   Reach(row,way): row.Range * (1 - 0.15 * clamp(|asin(clamp(way.Y,-1,1))|/rad(78),0,1))
+    --   Width(row,d): Mouth + (Flare-Mouth)*clamp(d/row.Range,0,1); Share treats lateral
+    --   offset <= Width + Body(1.5) as in-corridor.
+    -- Pure local GUI (no Drawing.new, no Workspace parts, zero packets).
+    local PAYLOAD_TAP={Mouth=3,Flare=13,Range=30,Side=0,Cooldown=6}
+    local PAYLOAD_FULL={Mouth=7,Flare=48,Range=137,Side=34,Cooldown=27}
+    local PAYLOAD_SEG_COUNT=12
+
+    local function payloadWayFallback(dir)
+        local flat=Vector3.new(dir.X,0,dir.Z)
+        local fm=flat.Magnitude
+        local flatUnit=fm>0.001 and Vector3.new(flat.X/fm,0,flat.Z/fm) or Vector3.new(0,0,-1)
+        local dm=math.sqrt(dir.X*dir.X+dir.Y*dir.Y+dir.Z*dir.Z)
+        local uy=dm>0.0001 and math.clamp(dir.Y/dm,-1,1) or 0
+        local pitch=math.clamp(math.asin(uy),math.rad(-62),math.rad(78))
+        return flatUnit*math.cos(pitch)+Vector3.new(0,math.sin(pitch),0)
+    end
+
+    local function payloadWidthAt(row,dist)
+        local t=math.clamp(dist/math.max(row.Range,1),0,1)
+        return row.Mouth+(row.Flare-row.Mouth)*t
+    end
+
+    local function ensurePayloadCorridorGui(self)
+        if self.payloadCorridorGui then
+            local okP,parent=pcall(function() return self.payloadCorridorGui.Parent end)
+            if okP and parent and self.payloadCorridorLines then return self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel end
+        end
+        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end) end
+        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=nil,nil,nil
+        local hidden=self.hiddenContainer and self:hiddenContainer()
+        if not hidden then return nil end
+        local ok,gui,lines,label=pcall(function()
+            local screen=Instance.new("ScreenGui")
+            screen.Name="Obs832PayloadCorridor"
+            screen.ResetOnSpawn=false
+            screen.IgnoreGuiInset=true
+            screen.DisplayOrder=951
+            screen.Archivable=false
+            local pool={}
+            for i=1,PAYLOAD_SEG_COUNT do
+                local line=Instance.new("Frame")
+                line.Name="Seg"..i
+                line.AnchorPoint=Vector2.new(0.5,0.5)
+                line.BackgroundColor3=Color3.fromRGB(95,220,255)
+                line.BackgroundTransparency=0.05
+                line.BorderSizePixel=0
+                line.Visible=false
+                line.Parent=screen
+                pool[i]=line
             end
-            local now=howitzerNow(R)
-            if R.howitzerHookRef==nil or R.howitzerNetwork==nil or R.howitzerNetwork.Send~=R.howitzerHookRef then
-                if now<(R.howitzerNextHookTry or 0) then return end
-                R.howitzerNextHookTry=now+1.5
-                local hooked,msg=R:ensureHowitzerGrabHook()
-                if not hooked then
-                    R.howitzerStatusText="Howitzer Hook 等待中："..tostring(msg or "接口未就绪")
-                    return
-                end
+            local text=Instance.new("TextLabel")
+            text.Name="Info"
+            text.BackgroundTransparency=1
+            text.BorderSizePixel=0
+            text.TextSize=14
+            text.Font=Enum.Font.GothamBold
+            text.TextColor3=Color3.fromRGB(255,255,255)
+            text.TextStrokeTransparency=0
+            text.TextStrokeColor3=Color3.fromRGB(0,0,0)
+            text.AnchorPoint=Vector2.new(0.5,0.5)
+            text.Size=UDim2.fromOffset(440,20)
+            text.Visible=false
+            text.Parent=screen
+            screen.Parent=hidden
+            return screen,pool,text
+        end)
+        if not ok or not gui or not lines or not label then
+            if ok and gui then pcall(function() gui:Destroy() end) end
+            return nil
+        end
+        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=gui,lines,label
+        return gui,lines,label
+    end
+
+    local function hidePayloadCorridorLines(self)
+        if self.payloadCorridorLines then
+            for _,line in ipairs(self.payloadCorridorLines) do
+                pcall(function() line.Visible=false end)
             end
-            local s=R.howitzerState
-            if s and (now-s.StartAt)>1.6 then
-                R.howitzerState=nil
-                s=nil
-                R.howitzerStatusText="Howitzer 待命（释放技能自动锁定准星附近目标）"
+        end
+        if self.payloadCorridorLabel then pcall(function() self.payloadCorridorLabel.Visible=false end) end
+    end
+
+    function R:stopPayloadCorridor()
+        if self.payloadCorridorGui then pcall(function() self.payloadCorridorGui:Destroy() end) end
+        self.payloadCorridorGui,self.payloadCorridorLines,self.payloadCorridorLabel=nil,nil,nil
+        self.payloadChargeStartClock,self.payloadCorridorPreview=nil,nil
+        self.payloadStatusText="Payload 预览未开启（蓄力时显示）"
+        return true
+    end
+
+    local function placeCorridorSegment(line,a,b,color,thickness,camera)
+        local ok,sa,sb=pcall(function()
+            local pa,va=camera:WorldToViewportPoint(a)
+            local pb,vb=camera:WorldToViewportPoint(b)
+            return {X=pa.X,Y=pa.Y,Ok=va==true and (pa.Z or 1)>0.1},{X=pb.X,Y=pb.Y,Ok=vb==true and (pb.Z or 1)>0.1}
+        end)
+        if not ok or not sa or not sb or not sa.Ok or not sb.Ok then
+            pcall(function() line.Visible=false end)
+            return
+        end
+        local dx,dy=sb.X-sa.X,sb.Y-sa.Y
+        local len=math.sqrt(dx*dx+dy*dy)
+        if len<1 or len>5000 then
+            pcall(function() line.Visible=false end)
+            return
+        end
+        pcall(function()
+            line.Position=UDim2.fromOffset((sa.X+sb.X)/2,(sa.Y+sb.Y)/2)
+            line.Size=UDim2.fromOffset(len,thickness or 2)
+            line.Rotation=math.deg(math.atan2(dy,dx))
+            line.BackgroundColor3=color
+            line.Visible=true
+        end)
+    end
+
+    function R:computePayloadCorridorPreview(character,root)
+        local rules=self:extraModule("PayloadRules","Gameplay/Combat/Payload")
+        local nowLocal=skillLocalClock(self,"payloadClock")
+        if not self.payloadChargeStartClock then self.payloadChargeStartClock=nowLocal end
+        local elapsed=nowLocal-self.payloadChargeStartClock
+        local wsNow=nil
+        if S.Workspace then
+            local okS,v=pcall(function() return S.Workspace:GetServerTimeNow() end)
+            if okS and C.finite(v) then wsNow=v end
+        end
+        local stamp=numAttr(character,"Payload")
+        if wsNow and stamp and wsNow-stamp>=-0.2 and wsNow-stamp<=20 then
+            elapsed=math.max(0,wsNow-stamp)
+        end
+        if elapsed<0 then elapsed=0 end
+        local lost=numAttr(character,"PayloadFed") or 0
+
+        local power=nil
+        if type(rules)=="table" and type(rules.Held)=="function" then
+            local ok,v=pcall(rules.Held,elapsed,lost,character)
+            if ok and C.finite(v) then power=math.clamp(v,0,1) end
+        end
+        if not power then
+            power=math.clamp((elapsed+math.min(math.max(lost,0),0.75)*0.0125-0.28)/2.72,0,1)
+        end
+
+        local row=nil
+        if type(rules)=="table" and type(rules.Row)=="function" then
+            local ok,r=pcall(rules.Row,power)
+            if ok and type(r)=="table" and C.finite(r.Range) and C.finite(r.Mouth) and C.finite(r.Flare) then row=r end
+        end
+        if not row then
+            row={}
+            for _,k in ipairs({"Mouth","Flare","Range","Side","Cooldown"}) do
+                row[k]=PAYLOAD_TAP[k]+(PAYLOAD_FULL[k]-PAYLOAD_TAP[k])*power
             end
-            if s and R.settings.howitzerAutoSend~=false and not s.NativeHitSent and not s.AutoSent and not s.ReplaceSent then
-                local delaySec=(tonumber(R.settings.howitzerDelay) or 300)/1000
-                if now-s.StartAt>=delaySec then
-                    s.AutoSent=true
-                    local cid=C.finite(s.T) and R:howitzerLockedCid() or nil
-                    local nativeSend=R.howitzerNativeSend
-                    local network=R.howitzerNetwork
-                    if cid and type(nativeSend)=="function" and type(network)=="table" then
-                        local pkt={E=s.T-0.095,T=s.T,C=s.T+0.35,Hit=cid}
-                        R.howitzerSelfSending=true
-                        local okSend=pcall(function() nativeSend(network,"Howitzer",pkt,false) end)
-                        R.howitzerSelfSending=false
-                        local nm=tostring(s.Target and s.Target.Name or "目标")
-                        if okSend then
-                            R.howitzerStatusText=("Howitzer 已补发抓取命中 → %s (ID %s)"):format(nm,tostring(cid))
-                        else
-                            R.howitzerStatusText="Howitzer 补发调用失败（本次已跳过）："..nm
+        end
+
+        local camera=S.Workspace.CurrentCamera
+        local dir=camera and camera.CFrame and vec3Of(camera.CFrame.LookVector) or nil
+        if not dir then dir=Vector3.new(0,0,-1) end
+        local rootPos=vecPos(root)
+        if not rootPos then return nil end
+        local flatRef=Vector3.new(dir.X,0,dir.Z)
+        if flatRef.Magnitude<0.001 then flatRef=Vector3.new(0,0,-1) end
+
+        local way=nil
+        if type(rules)=="table" and type(rules.Way)=="function" then
+            local ok,w=pcall(rules.Way,dir,flatRef)
+            if ok then way=vec3Of(w) end
+        end
+        if not way then way=payloadWayFallback(dir) end
+
+        local reach=nil
+        if type(rules)=="table" and type(rules.Reach)=="function" then
+            local ok,r=pcall(rules.Reach,row,way)
+            if ok and C.finite(r) and r>0 then reach=r end
+        end
+        if not reach then
+            local ratio=math.clamp(math.abs(math.asin(math.clamp(way.Y,-1,1)))/math.rad(78),0,1)
+            reach=row.Range*(1-0.15*ratio)
+        end
+
+        local origin=nil
+        if type(rules)=="table" and type(rules.Leaves)=="function" then
+            local ok,o=pcall(function() return rules.Leaves(root.CFrame,way,power) end)
+            if ok then origin=vec3Of(o) end
+        end
+        if not origin then
+            local hf=Vector3.new(way.X,0,way.Z)
+            local hm=hf.Magnitude
+            local unitH=hm>0.001 and Vector3.new(hf.X/hm,0,hf.Z/hm) or Vector3.new(0,0,-1)
+            origin=rootPos+unitH*2.3+Vector3.new(0,1.2,0)
+        end
+
+        local widthFn=nil
+        if type(rules)=="table" and type(rules.Width)=="function" then
+            widthFn=function(d)
+                local ok,v=pcall(rules.Width,row,d)
+                if ok and C.finite(v) then return v end
+                return payloadWidthAt(row,d)
+            end
+        else
+            widthFn=function(d) return payloadWidthAt(row,d) end
+        end
+
+        local hitCount=0
+        for _,entry in ipairs(self.actors or {}) do
+            if type(entry)=="table" and entry.Friendly~=true and entry.Model and entry.Model~=character then
+                local okP,parent=pcall(function() return entry.Model.Parent end)
+                local alive=true
+                if entry.Humanoid then local okH,hp=pcall(function() return entry.Humanoid.Health end);if okH and hp~=nil and hp<=0 then alive=false end end
+                if okP and parent~=nil and alive and attrOf(entry.Model,"Dead")~=true then
+                    local tp=vecPos(entry.Root) or vecPos(rootOfModel(entry.Model))
+                    if tp then
+                        local rel=tp-origin
+                        local proj=rel:Dot(way)
+                        if proj>=-1.5 and proj<=reach then
+                            local perpVec=rel-way*proj
+                            local perp=math.sqrt(perpVec.X*perpVec.X+perpVec.Y*perpVec.Y+perpVec.Z*perpVec.Z)
+                            if perp<=widthFn(math.max(proj,0))+1.5 then hitCount+=1 end
                         end
-                    else
-                        R.howitzerStatusText="Howitzer 扑空补发跳过（目标失效/超距或接口未就绪）"
                     end
                 end
             end
-            if type(R.howitzerStatusText)~="string" or R.howitzerStatusText=="" then
-                R.howitzerStatusText="Howitzer 待命（释放技能自动锁定准星附近目标）"
-            end
-        end)
-        if not ok then
-            pcall(R.stopHowitzerGrab,R)
-            R.howitzerStatusText="Howitzer 运行异常已自动停用 Hook："..tostring(err)
         end
-    end,{"howitzerGrab"})
+
+        return {
+            Power=power,Row=row,Way=way,Reach=reach,Origin=origin,
+            Cooldown=tonumber(row.Cooldown) or (6+21*power),HitCount=hitCount,
+            Mouth=row.Mouth,Flare=row.Flare,Side=tonumber(row.Side) or 0,
+        }
+    end
+
+    function R:updatePayloadCorridor()
+        if not self.settings.payloadCorridor then
+            if self.payloadCorridorGui or self.payloadChargeStartClock then self:stopPayloadCorridor() end
+            self.payloadStatusText="Payload 预览未开启（蓄力时显示）"
+            return
+        end
+        local character,humanoid,root=self:body()
+        if not character or not root then
+            self.payloadChargeStartClock=nil
+            self.payloadCorridorPreview=nil
+            hidePayloadCorridorLines(self)
+            self.payloadStatusText="Payload 预览：等待角色"
+            return
+        end
+        local localFlag=attrOf(character,"PayloadLocal")==true
+        local tagFlag=false
+        if not localFlag and S.Collection and type(S.Collection.HasTag)=="function" then
+            local okT,tv=pcall(function() return S.Collection:HasTag(character,"Payload") end)
+            tagFlag=okT and tv==true
+        end
+        if not (localFlag or tagFlag) then
+            self.payloadChargeStartClock=nil
+            self.payloadCorridorPreview=nil
+            hidePayloadCorridorLines(self)
+            self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示走廊"
+            return
+        end
+
+        local info=self:computePayloadCorridorPreview(character,root)
+        self.payloadCorridorPreview=info
+        if not info then
+            hidePayloadCorridorLines(self)
+            return
+        end
+        local camera=S.Workspace.CurrentCamera
+        if not camera then return end
+        local _,lines,label=ensurePayloadCorridorGui(self)
+        if not lines then return end
+
+        local origin,way,reach=info.Origin,info.Way,info.Reach
+        local hf=Vector3.new(way.X,0,way.Z)
+        local hm=hf.Magnitude
+        local flatU=hm>0.001 and Vector3.new(hf.X/hm,0,hf.Z/hm) or Vector3.new(0,0,-1)
+        local right=Vector3.new(flatU.Z,0,-flatU.X)
+        local endCenter=origin+way*reach
+        local nL=origin-right*info.Mouth
+        local nR=origin+right*info.Mouth
+        local fL=endCenter-right*info.Flare
+        local fR=endCenter+right*info.Flare
+        local midCenter=origin+way*(reach*0.5)
+        local midHalf=info.Mouth+(info.Flare-info.Mouth)*math.clamp((reach*0.5)/math.max(info.Row.Range or reach,1),0,1)
+        local mL=midCenter-right*midHalf
+        local mR=midCenter+right*midHalf
+
+        local color
+        if info.Power>=0.985 then
+            color=Color3.fromRGB(255,215,70)
+        elseif info.HitCount>0 then
+            color=Color3.fromRGB(95,255,125)
+        else
+            color=Color3.fromRGB(95,220,255)
+        end
+        local dimColor=Color3.fromRGB(math.floor(color.R*0.65),math.floor(color.G*0.65),math.floor(color.B*0.65))
+
+        local pairsList={
+            {nL,fL,color,2.5},{nR,fR,color,2.5},{nL,nR,color,2},{fL,fR,color,2.5},
+            {origin,endCenter,dimColor,1.5},{mL,mR,dimColor,1.5},
+        }
+        if info.Side>0.05 then
+            local side=info.Side
+            local lnL,lfL=nL-right*side,fL-right*side
+            local rnR,rfR=nR+right*side,fR+right*side
+            pairsList[#pairsList+1]={lnL,lfL,dimColor,1.5}
+            pairsList[#pairsList+1]={lfL,fL,dimColor,1.5}
+            pairsList[#pairsList+1]={rnR,rfR,dimColor,1.5}
+            pairsList[#pairsList+1]={rfR,fR,dimColor,1.5}
+        end
+        for i=1,PAYLOAD_SEG_COUNT do
+            local line=lines[i]
+            local seg=pairsList[i]
+            if line and seg then
+                placeCorridorSegment(line,seg[1],seg[2],seg[3],seg[4],camera)
+            elseif line then
+                pcall(function() line.Visible=false end)
+            end
+        end
+
+        local labelText=string.format("Payload 蓄力 %d%% · 射程 %.0fm · 走廊内 %d 人 · 冷却约 %.1fs%s",math.floor(info.Power*100+0.5),info.Reach,info.HitCount,info.Cooldown,info.Side>0.05 and " · 含侧波" or "")
+        if label then
+            local okPos,tipPos=pcall(function() return camera:WorldToViewportPoint(origin+way*(reach*0.65)) end)
+            local tv=okPos and vec3Of(tipPos) or nil
+            if tv then
+                pcall(function()
+                    label.Position=UDim2.fromOffset(tv.X,tv.Y-18)
+                    label.Text=labelText
+                    label.TextColor3=color
+                    label.Visible=true
+                end)
+            else
+                pcall(function() label.Visible=false end)
+            end
+        end
+        self.payloadStatusText=labelText
+    end
+
+    R:every("combat/payloadCorridor",0.03,function()
+        R:restoreEntryIdentity()
+        local ok,err=pcall(R.updatePayloadCorridor,R)
+        if not ok then
+            local msg=tostring(err)
+            if msg:find("lacking capability",1,true) then
+                R.espForcePlayerGui=true
+                pcall(R.stopPayloadCorridor,R)
+            end
+        end
+    end,{})
 
     local priorHowitzerSetting=R.onSetting
     R.onSetting=function(self,name,value)
@@ -10488,8 +11003,13 @@ return function(R)
             if not value then
                 self:stopHowitzerGrab()
             else
-                self.howitzerNextHookTry=0
-                self.howitzerStatusText="Howitzer 待命（释放技能自动锁定准星附近目标）"
+                self.howitzerStatusText="Howitzer 冲脸自瞄待命 · 按原生键释放自动锁人"
+            end
+        elseif name=="payloadCorridor" then
+            if not value then
+                self:stopPayloadCorridor()
+            else
+                self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示走廊"
             end
         end
     end
@@ -16939,19 +17459,26 @@ return function(R, MakeLibrary, InstallStatus)
     slider(right,"powerRange","能力作用距离",20,300,0)
     right:AddLabel("能力识别来自 Powers.Of(Character)；The Train 使用 VirtualInputManager 模拟 W + 左 Shift。",true)
     right:AddLabel("Cooldown 由本地或服务端判定；配合 TestFlags 才有机会跳过本地冷却。",true)
-    right=tabs["移动与能力"]:AddRightGroupbox("Howitzer 指定目标抓取爆炸")
-    toggle(right,"howitzerGrab","Howitzer 锁定准星目标抓取")
-    toggle(right,"howitzerReplace","原生命中包替换为锁定目标")
-    toggle(right,"howitzerAutoSend","突进抓空时补发指定目标命中")
-    slider(right,"howitzerRange","锁定最大距离（格）",15,250,0)
-    slider(right,"howitzerDelay","抓空补发延迟（毫秒）",80,600,0)
-    local howitzerLabel=right:AddLabel("Howitzer 抓取未开启",true)
-    local lastHowitzerText="Howitzer 抓取未开启"
+    right=tabs["移动与能力"]:AddRightGroupbox("Howitzer 冲脸追踪自瞄")
+    toggle(right,"howitzerGrab","Howitzer 冲脸追踪自瞄")
+    dropdown(right,"howitzerMode","索敌优先级",{"准星最近","距离最近"})
+    slider(right,"howitzerRange","索敌最大距离（格）",15,80,0)
+    local howitzerLabel=right:AddLabel("Howitzer 冲脸自瞄未开启",true)
+    local lastHowitzerText="Howitzer 冲脸自瞄未开启"
     R:every("UI/howitzerGrab",0.25,function()
-        local text=tostring(R.howitzerStatusText or "Howitzer 抓取未开启")
+        local text=tostring(R.howitzerStatusText or "Howitzer 冲脸自瞄未开启")
         if text~=lastHowitzerText then lastHowitzerText=text;pcall(function() howitzerLabel:SetText(text) end) end
     end)
-    right:AddLabel("针对 Howitzer 突进抓人再爆炸技能（包通道 Howitzer：{D,T} 突进、{Turn,T} 转向、{E,T,C,Hit} 抓住目标后爆炸，Hit 为目标角色 CharacterId）。开启后在你释放 Howitzer 那一刻锁定一次屏幕准星最近且带 CharacterId 的敌人（玩家与 NPC 均可，排除队友/死亡/背后/超距），突进途中不换目标。两条路径可单独开关：1）原生抓到了人但抓错目标时，用锁定目标 CharacterId 替换命中包里的 Hit，保留原生 E/T/C 时间字段；2）原生突进没抓到人（不发 Hit 包）时，在设定延迟后按同一次 T 补发 {E=T-0.095, T=T, C=T+0.35, Hit=目标ID}。默认关闭，支持快捷键绑定并随配置保存。",true)
+    right:AddLabel("依据实时客户端源码重做，替代旧版改 Hit / 抓空补发（旧逻辑已删除）：只在你手动按出 Howitzer 时介入，绝不自动放技能、绝不改或补发任何 Hit / Stop 包、绝不瞬移。①释放瞬间通过 Motion.Aim 把突进方向 D、本地 Look 和原生辅助追踪目标统一指向锁定目标（下拉选准星最近 / 距离最近，默认 45 格内，排除队友/死亡/被抓/隐身/超距及高差过大目标），原生发出的起步包方向自动一致，另有 Network.Send 起步包 D 兜底；②突进冲刺阶段用原生 BodyVelocity 当前水平速度大小（不超过原生上限，保留原生垂直速度与高度弧线）把速度方向实时修正到目标当前位置，让你真正冲进去撞到目标，由原生代码自己发合法 {T,Hit,C,E} 触发服务端抓取爆炸；③原生一旦发出 Hit（抓住）或 Stop（扑空）立即停止速度干预，抱人滑行与爆炸 100% 交还原生。原生突进为 0.24 秒转体蓄力后冲刺约 38 格，距离滑块建议保持 38~48 格；KeyPicker 快捷键沿用原绑定并随配置保存。",true)
+    right=tabs["移动与能力"]:AddRightGroupbox("Payload 冲击波预览走廊")
+    toggle(right,"payloadCorridor","冲击波预览走廊")
+    local payloadLabel=right:AddLabel("Payload 预览未开启（蓄力时显示）",true)
+    local lastPayloadText="Payload 预览未开启（蓄力时显示）"
+    R:every("UI/payloadCorridor",0.25,function()
+        local text=tostring(R.payloadStatusText or "Payload 预览未开启（蓄力时显示）")
+        if text~=lastPayloadText then lastPayloadText=text;pcall(function() payloadLabel:SetText(text) end) end
+    end)
+    right:AddLabel("纯本地 GUI 绘制、零网络包、不改技能参数：按住 Payload 蓄力时（检测 PayloadLocal 属性或 Payload 标签），按共享模块 Combat.Payload 的 Held / Way / Reach / Width / Row 公式计算当前蓄力 Power、射程（含俯仰衰减）与有效宽度，画出主冲击波走廊四边轮廓、中轴线、半射程横线以及高蓄时的两侧横向冲击波（Side）范围线；状态实时显示蓄力百分比、射程、走廊内敌人数和预计冷却（6~27 秒，辅助判断蓄力档位）。走廊内有敌人为亮绿、空走廊为青色、满蓄为金色。松开蓄力立即隐藏线条，关闭开关或卸载直接销毁全部绘制实例。预览以镜头瞄准方向按共享公式计算，原生 Aimed 的细微修正以实机服务端判定为准。",true)
     right=tabs["移动与能力"]:AddRightGroupbox("飞行限制解除")
     toggle(right,"flightUseGear","解除飞行禁止（飞行时可拿枪 / 炸弹 / 近战）")
     right:AddLabel("仅本地角色在 Flying 状态下让 Inventory.Aloft 返回 false，服务端仍可能拒绝装备或开火；关闭 / 卸载 / 重生恢复原函数。",true)
@@ -17252,7 +17779,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.21-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.22-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -17261,7 +17788,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
-            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerReplace=true,howitzerAutoSend=true,howitzerRange=60,howitzerDelay=300,
+            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
             shopToolStash=false,shopToolSupply=false,shopToolDoRefill=true,shopToolDoRepair=true,shopToolRange=10,shopToolBudget=10000,
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
@@ -17479,24 +18006,24 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"}
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","shopToolStash","shopToolSupply","howitzerGrab"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","stopHowitzerGrab"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","stopHowitzerGrab","stopPayloadCorridor"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","howitzerGrab"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","howitzerGrab","howitzerAim"}) do self.ledger:restore(group) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
@@ -17564,7 +18091,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                             -- record the issue without auto-disabling on it.
                             local visualLoops={
                                 ["world/esp"]=true,["combat/view"]=true,["combat/wall"]=true,
-                                ["advanced/hud"]=true,
+                                ["advanced/hud"]=true,["combat/payloadCorridor"]=true,
                             }
                             if visualLoops[name] then
                                 local okRec=pcall(function()
@@ -17586,6 +18113,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
                                     elseif name=="combat/wall" then
                                         if R.wallGui then pcall(function() R.wallGui:Destroy() end) end
                                         R.wallGui=nil;R.wallLine=nil;R.wallText=nil
+                                    elseif name=="combat/payloadCorridor" then
+                                        if R.stopPayloadCorridor then pcall(R.stopPayloadCorridor,R) end
                                     end
                                 end)
                                 message=message..(okRec and "（已切换到可写容器重试）" or "（切换容器失败）")
