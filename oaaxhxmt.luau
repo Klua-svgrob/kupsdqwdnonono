@@ -1,4 +1,5 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.11-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.12-zenth · RightShift / F8 stop / End unload
+--!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
 -- Adapter patch: AddInput blur-commit opt-in (CommitOnBlur); remote icon pack fetch disabled in zenth-adapter.luau
@@ -19,7 +20,7 @@ local function PickFont(...)
 				local ok,f=pcall(function ()return Enum.Font[n]end)if ok and f then return f end
 		end return Enum.Font.Gotham
 end
-local Lib={Version="4.0.0",Name="Aether",ConfigFolder="Aether",Flags={},Options={},Toggles={},Registry={},Connections={},Keybinds={},Panels={},Rainbows={},
+local Lib: {[string]: any}={Version="4.0.0",Name="Aether",ConfigFolder="Aether",Flags={},Options={},Toggles={},Registry={},Connections={},Keybinds={},Panels={},Rainbows={},
 Unloaded=false,Visible=true,Popup=nil,Scale=1,NotifyEnabled=true,UserScaled=false,ESPOptions={},ESPHooks={},PreviewTarget=nil,ImgAssets={},PreviewCache={},BlockList={},
 LinkPreviews=true,ShowImages=true,ShareServer=true,Touch=UIS.TouchEnabled and not UIS.KeyboardEnabled,ToggleKey=Enum.KeyCode.RightShift,AnimMode="Full",AnimSpeed=1,ShowPill=true,Font=PickFont("BuilderSansMedium",
 "GothamMedium"),FontBold=PickFont("BuilderSansBold","GothamBold"),IconSources={"https://raw.githubusercontent.com/Footagesus/Icons/main/Main.lua",
@@ -390,7 +391,7 @@ Insert="Ins",Delete="Del",PageUp="PgUp",PageDown="PgDn",CapsLock="Caps",Zero="0"
 Nine="9"}
 local function KeyName(key)
 		if key==nil or key=="None"then return "None"end if typeof(key)=="EnumItem"then
-				local n=key.Name if key.EnumType==Enum.UserInputType then
+				local n=key.Name if (key.EnumType :: any)==Enum.UserInputType then
 						if n=="MouseButton1"then return "MB1"elseif n=="MouseButton2"then return "MB2"elseif n=="MouseButton3"then return "MB3"end
 				end return KeyShort[n]or n
 		end return tostring(key)
@@ -3001,7 +3002,7 @@ end Lib._CreateColorPicker=STAGE.Lib__CreateColorPicker_1 local KeyModes={"Alway
 		key==Enum.KeyCode.Backspace then key=nil end picker.Key=key Sync()Safe(info.ChangedCallback,key)end)end)
 		table.insert(Lib.Keybinds,picker)Sync()return picker
 end local function KeyMatches(p,input)
-		if not p.Key then return false end if typeof(p.Key)=="EnumItem"and p.Key.EnumType==Enum.UserInputType then return input.UserInputType==p.Key end return input.KeyCode==p.Key
+		if not p.Key then return false end if typeof(p.Key)=="EnumItem"and (p.Key.EnumType :: any)==Enum.UserInputType then return input.UserInputType==p.Key end return input.KeyCode==p.Key
 end
 Lib:Connect(UIS.InputBegan,function (input)if UIS:GetFocusedTextBox()then return end for _,kb in ipairs(Lib.Keybinds)do if KeyMatches(kb,input)then if kb.Mode=="Toggle"then kb:
 SetState(not kb.State)elseif kb.Mode=="Hold"then kb:SetState(true)end end end end)
@@ -4764,7 +4765,7 @@ function Lib:CreateModal(cfg)
 					mc:Disconnect()ec:Disconnect()LockScroll(grip,false)
 					SetGripActive(false)
 					modal:Clamp(false)
-					modal:SaveLayout()
+					;(modal :: any):SaveLayout()
 				end
 			end)
 		end)
@@ -4840,8 +4841,8 @@ function Lib:CreateModal(cfg)
 	do
 		local saved=cfg.Name and cfg.PersistLayout~=false and Lib:_GetUiLayout().modals and Lib:_GetUiLayout().modals[cfg.Name]
 		if type(saved)=="table" then
-			if cfg.Resizable~=false and tonumber(saved.w) and tonumber(saved.h) then
-				local nw=math.max(defMin.X,tonumber(saved.w))
+			if cfg.Resizable~=false and (tonumber(saved.w) :: number) and tonumber(saved.h) then
+				local nw=math.max(defMin.X,(tonumber(saved.w) :: number))
 				local nh=math.max(defMin.Y,tonumber(saved.h))
 				modal.W,modal.H,modal.BaseW,modal.BaseH,modal.UserSized=nw,nh,nw,nh,true
 				root.Size=UDim2.fromOffset(nw,nh)
@@ -5121,9 +5122,9 @@ Amber=Color3.fromRGB(226,170,80),Red=Color3.fromRGB(224,96,104),Green=Color3.fro
 STAGE.Lib_BuildSettingsTab_1=function (self,window)
 		local tab=window:AddTab("Settings","settings")local ui=tab:AddSubTab("Interface")local menu=ui:AddLeftGroupbox("Menu",{Icon="layout-panel-left"})
 		menu:AddLabel("Menu keybind"):AddKeyPicker("MenuKey",{Default=Lib.ToggleKey.Name,Mode="Always",ChangedCallback=function (k)Lib.ToggleKey=(typeof(k)==
-		"EnumItem"and k.EnumType==Enum.KeyCode)and k or Enum.KeyCode.Unknown end})
+		"EnumItem"and (k.EnumType :: any)==Enum.KeyCode)and k or Enum.KeyCode.Unknown end})
 		menu:AddLabel("Minimize keybind"):AddKeyPicker("MinimizeKey",{Default=(Lib.MinimizeKey and Lib.MinimizeKey~=Enum.KeyCode.Unknown)and Lib.MinimizeKey.Name or "None",Mode="Always",ChangedCallback=function (k)Lib.MinimizeKey=(typeof(k)==
-		"EnumItem"and k.EnumType==Enum.KeyCode)and k or Enum.KeyCode.Unknown end})
+		"EnumItem"and (k.EnumType :: any)==Enum.KeyCode)and k or Enum.KeyCode.Unknown end})
 		menu:AddToggle("NotifyOn",{Text="Notifications",Default=true,Callback=function (v)Lib.NotifyEnabled=v end})
 		menu:AddSlider("NotifyScale",{Text="Notification size",Min=60,Max=150,Default=math.floor((tonumber(Lib.NotifyScale)or 1)*100+0.5),Suffix="%",Tooltip="Adjusts the size of pop-up notifications",Callback=function (v)
 			Lib.NotifyScale=Clamp((tonumber(v)or 100)/100,0.6,1.5)
@@ -5257,7 +5258,7 @@ end local function HopServer(small)
 		,data=pcall(function ()return HttpService:JSONDecode(body or "")end)if not ok or type(data)~="table"or type(data.data)~="table"then Lib:Notify({Title="Server",
 		Text="Couldn't read the server list.",Type="error"})return end local pool={}for _,s in ipairs(data.data)do if s.id~=game.JobId and s.playing and s.maxPlayers and s.playing<s.
 		maxPlayers-1 and (not small or s.playing>0)then table.insert(pool,s)end end if #pool==0 then Lib:Notify({Title="Server",Text="No other servers found.",
-		Type="warn"})return end local pick=pool[math.random(1,math.min(#pool,10))]Lib:JoinServer(game.PlaceId,pick.id,"a server with "..pick.playing.." players")end)
+		Type="warn"})return end local pick=pool[math.random(1,math.min(#pool,10))];(Lib :: any):JoinServer(game.PlaceId,pick.id,"a server with "..pick.playing.." players")end)
 end function Lib:_BuildProfile(window)
 		local tab=window:AddTab("Profile","user",true)local acc=tab:AddSubTab("Account")local me=acc:AddLeftGroupbox("Account",{Icon="user"})me:AddAvatar3D(160)
 		local stDisp=me:AddStat(nil,{Text="Display name",Default=window.NameHidden and "Hidden"or LocalPlayer.DisplayName})
@@ -5291,7 +5292,7 @@ end function Lib:_BuildProfile(window)
 		local function formatKeyStatus(ki)
 			if not ki then return "Local / Dev",Lib.Theme.SubText end
 			if ki.expiresAt==nil then return "Lifetime",Lib.Theme.Good end
-			local rem=tonumber(ki.expiresAt)-os.time()
+			local rem=(tonumber(ki.expiresAt) :: number)-os.time()
 			if rem<=0 then return "Expired",Lib.Theme.Bad end
 			if rem>=86400 then
 				local d=math.floor(rem/86400)
@@ -7409,7 +7410,7 @@ return function(deps,scale)
         end
         return expand(heel),expand(tip),expand(palm)
     end
-    local function Intersect(p34: table, p35, p36: table, p37: vector, p38: number, _isBody: boolean, p40: number, p41) -- Line: 100
+    local function Intersect(p34: any, p35, p36: any, p37: vector, p38: number, _isBody: boolean, p40: number, p41) -- Line: 100
         -- Snapshot intersection logic using this adapter's private spans.
         local _, v43, v42 = scaledSpan(p34.Samples[1], p35, p40);
 
@@ -7504,7 +7505,7 @@ return function(deps,scale)
         return nil, nil;
     end;
 
-    local function BoxesOf(p62: userdata?, p63) -- Line: 150
+    local function BoxesOf(p62: any, p63) -- Line: 150
         -- upvalues: Body (copy), HitBody (copy), CustomAnimation (copy), Constants (copy)
         local v64;
 
@@ -11379,7 +11380,7 @@ return function(R)
         local heldKey=nil
         if native and record.Kind=="task" then
             local key=prompt.KeyboardKeyCode
-            if type(key)=="EnumItem" and sendKey(key,true) then heldKey=key end
+            if typeof(key)=="EnumItem" and sendKey(key,true) then heldKey=key end
         end
         local waitExtra=record.Kind=="task" and 0.35 or 0.15
         self.promptHolding={Prompt=prompt,Until=os.clock()+duration+waitExtra,Kind=record.Kind,Native=native,Key=heldKey}
@@ -12322,7 +12323,7 @@ local InstallAdvanced = (function()
 return function(R)
     local C,S=R.Core,R.Services
     local Workspace,Players,Collection=S.Workspace,S.Players,S.Collection
-    local state={inputs={},pulses={},ownedKeys={},virtualCount={},ownedOwners={},serum={},powerBox={},raid={},escape={},hud=nil,claimed=nil}
+    local state: {[string]: any}={inputs={},pulses={},ownedKeys={},virtualCount={},ownedOwners={},serum={},powerBox={},raid={},escape={},hud=nil,claimed=nil}
     R.adv=state
 
     local function mod(key,methods)
@@ -13738,7 +13739,7 @@ return function(R, api)
     }
     local BURN_KEY = "Obs832"
 
-    local state = {
+    local state: {[string]: any} = {
         cut = {session = nil, points = nil, index = 1, indexAt = 0, passes = 0},
         lootToken = 0,
         raidBusy = false,
@@ -14509,7 +14510,10 @@ return function(R, MakeLibrary, InstallStatus)
         local connections={}
         local closed=false
         local function connect(signal,fn)
-            local connection=signal:Connect(fn)
+            local connection=signal:Connect(function(...)
+                if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
+                return fn(...)
+            end)
             connections[#connections+1]=connection
             return connection
         end
@@ -14801,6 +14805,7 @@ return function(R, MakeLibrary, InstallStatus)
             local state=label(button,{Text="关闭",Position=UDim2.new(1,-56,0,0),Size=UDim2.fromOffset(50,26),Font=Enum.Font.GothamBold,TextSize=11,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Right})
             local toggle={Button=button,State=state,Key=key}
             function toggle.Apply()
+                if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
                 local on=R.settings[key]==true
                 button.BackgroundColor3=on and ACCENT_SOFT or CARD2
                 state.Text=on and "开启" or "关闭"
@@ -15156,7 +15161,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.11-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.12-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -15212,7 +15217,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     function R:issue(key,message)
         message=tostring(message)
         self.issues[key]=message
-        if self.lastWarning[key]~=message then self.lastWarning[key]=message; warn("[832 Zenth/"..key.."] "..message) end
+        if self.lastWarning[key]~=message then self.lastWarning[key]=message; warn("[832 Zenth v"..tostring(self.version or "?").."/"..key.."] "..(message:gsub("\n"," ↑ "))) end
     end
     function R:module(key)
         if not self.running then return nil end
