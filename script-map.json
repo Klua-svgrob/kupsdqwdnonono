@@ -47,14 +47,14 @@
     },
     {
       "id": "roblox-game-mcp-bridge",
-      "title": "Roblox Game MCP Bridge (Potassium/Real 双兼容只读采集脚本)",
+      "title": "Roblox Game MCP Bridge Loader (从本地 exe 加载最新防卡死桥接)",
       "file": "qxvbmzkt.luau",
       "local_path": "D:\\.AI\\roblox\\hack2\\roblox-game-mcp\\game_bridge.luau",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "first_commit": "b345ad436a7d748cb4464f8f8c41d554847479a8",
-      "last_commit": "b345ad436a7d748cb4464f8f8c41d554847479a8",
-      "sha256": "a7b168372dcc215f7c61781bda8283ee3ac7c58e9a5a1a9aac2da813f31adb49",
-      "updated_at": "2027-01-02T02:27:35+08:00"
+      "last_commit": "b0d642fd295b572804f743c58baf492d944d7d26",
+      "sha256": "4139c6f16cf983e5a61cae258baa89314b035be00a69ef1ba9e917051fd4aecc",
+      "updated_at": "2027-01-02T03:19:00+08:00"
     }
   ]
 }
