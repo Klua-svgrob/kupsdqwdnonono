@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.16-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.17-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -10073,6 +10073,7 @@ return function(R)
         self:stopNavigation();self:releaseGroundDrive()
         self.jumpHeld=false;self.jumpAt=nil
         if self.stopWheelHeight then self:stopWheelHeight() end
+        if self.stopWaterDrive then self:stopWaterDrive() end
     end
     local function manualDirection(camera)
         local forward=(rawHeld(Enum.KeyCode.W) and 1 or 0)-(rawHeld(Enum.KeyCode.S) and 1 or 0)
@@ -10350,6 +10351,277 @@ return function(R)
             pcall(R.stopWheelHeight,R)
             R.wheelHeightStatusText="运行异常，已关闭并还原"
             R:off("wheelHeight",tostring(message))
+        end
+    end)
+    -- 水上开：只在当前驾驶的陆地载具自己的 Sim 实例表上覆盖 Step（不碰共享 VehiclePhysics 元表，其他车/AI 车不受影响）。
+    -- 本地隐形托板顶面放在实时水面高度，平时 CanCollide=false；只在同步调用原生 Step 期间临时 CanCollide=true，
+    -- 同时把托板加入 Overlap 过滤表使车体碰撞盒检测查不到它（原数组引用不改、调用后原样恢复），物理求解器永远看不到可碰撞托板。
+    local WATER_PLATE_THICK=2
+    local WATER_PLATE_SIZE=240
+    R.waterDriveStatusText="未开启 · 开启后驾驶陆地载具可在水面行驶"
+    R.waterDriveActive=false
+
+    local function waterDriveMaxReach(sim)
+        local reach=0
+        local tune=type(sim.Tune)=="table" and sim.Tune or nil
+        local wheels=tune and type(tune.Wheels)=="table" and tune.Wheels or nil
+        if wheels then
+            for _,w in ipairs(wheels) do
+                if type(w)=="table" then
+                    local mountY=type(w.Mount)=="table" and (tonumber(w.Mount.Y) or 0) or 0
+                    local travel=tonumber(w.Travel) or 1.5
+                    local radius=tonumber(w.Radius) or 1.5
+                    reach=math.max(reach,-mountY+travel+radius)
+                end
+            end
+        end
+        if reach<=0 then return 6 end
+        return math.clamp(reach+1,4.5,16)
+    end
+
+    local function clearWaterDrive(R,statusText)
+        R.waterDriveWaterY=nil
+        R.waterDriveTerrainY=nil
+        R.waterDriveTerrainAt=nil
+        R.waterDriveTerrainPos=nil
+        R.waterDriveActive=false
+        if R.ledger and R.ledger.Groups and R.ledger.Groups.waterDrive then
+            R.ledger:restore("waterDrive")
+        end
+        R.waterDriveSim=nil
+        if R.waterDrivePlate~=nil then
+            local plate=R.waterDrivePlate
+            R.waterDrivePlate=nil
+            pcall(function() plate:Destroy() end)
+        end
+        if statusText then R.waterDriveStatusText=statusText end
+    end
+
+    function R:stopWaterDrive()
+        clearWaterDrive(self,"未开启 · 开启后驾驶陆地载具可在水面行驶")
+    end
+
+    local function ensureWaterDrivePlate(R)
+        local plate=R.waterDrivePlate
+        if plate~=nil then return plate end
+        local ok,part=pcall(function()
+            local p=Instance.new("Part")
+            p.Name="LocalWaterDriveSurface"
+            p.Anchored=true
+            p.CanCollide=false
+            p.CanQuery=true
+            p.Transparency=1
+            p.Size=Vector3.new(WATER_PLATE_SIZE,WATER_PLATE_THICK,WATER_PLATE_SIZE)
+            p.Material=(Enum.Material and Enum.Material.Asphalt) or nil
+            p.CollisionGroup="Default"
+            p.CanTouch=false
+            p.CastShadow=false
+            p.Parent=R.Services.Workspace
+            return p
+        end)
+        if not ok or part==nil then
+            if part then pcall(function() part:Destroy() end) end
+            return nil
+        end
+        R.waterDrivePlate=part
+        return part
+    end
+
+    function R:waterDriveWaterAt(x,z,refY)
+        local sea=self:module("Sea")
+        if type(sea)=="table" and type(sea.SurfaceAt)=="function" then
+            local ok,surf=pcall(sea.SurfaceAt,x,z)
+            if ok and C.finite(surf) then return surf end
+        end
+        -- Sea.SurfaceAt 在内陆水域（内陆湖/河/泳池）按设计返回 nil，这些水域用 Terrain 水体射线兜底（0.1s 缓存避免子步重复打射线）。
+        local now=os.clock()
+        if self.waterDriveTerrainAt~=nil and now-self.waterDriveTerrainAt<0.1 and self.waterDriveTerrainPos~=nil
+            and math.abs(self.waterDriveTerrainPos[1]-x)<6 and math.abs(self.waterDriveTerrainPos[2]-z)<6 then
+            return self.waterDriveTerrainY
+        end
+        self.waterDriveTerrainAt=now
+        self.waterDriveTerrainPos={x,z}
+        self.waterDriveTerrainY=nil
+        local ws=self.Services.Workspace
+        local terrain=ws and ws.Terrain
+        if terrain and type(ws.Raycast)=="function" and type(RaycastParams)=="table" and type(RaycastParams.new)=="function" then
+            local rp=self.waterDriveTerrainParams
+            if rp==nil then
+                local okP,created=pcall(function()
+                    local params=RaycastParams.new()
+                    params.FilterType=Enum.RaycastFilterType.Include
+                    params.FilterDescendantsInstances={terrain}
+                    params.IgnoreWater=false
+                    params.RespectCanCollide=false
+                    return params
+                end)
+                if okP and created~=nil then rp=created;self.waterDriveTerrainParams=rp end
+            end
+            if rp~=nil then
+                local okR,hit=pcall(function()
+                    return ws:Raycast(Vector3.new(x,refY+4,z),Vector3.new(0,-80,0),rp)
+                end)
+                if okR and hit~=nil and type(hit.Position)=="table" and C.finite(hit.Position.Y)
+                    and Enum.Material~=nil and hit.Material==Enum.Material.Water then
+                    self.waterDriveTerrainY=hit.Position.Y
+                end
+            end
+        end
+        return self.waterDriveTerrainY
+    end
+
+    -- 返回值约定：(true, ...) 正常完成（含托板支撑或纯原生透传）；(false, errMsg) 表示原生 Step 自身报错（调用方负责清理且不重复执行）。
+    -- 函数体内 pcall(original,...) 之后只做普通表字段置值；因此外层 pcall 捕获到的意外抛错只可能发生在原生 Step 执行之前。
+    function R:stepWaterDrive(sim,original,dt,input)
+        local kind=type(sim.Kind)=="table" and sim.Kind or nil
+        local tune=type(sim.Tune)=="table" and sim.Tune or nil
+        local pose=type(sim.Pose)=="table" and sim.Pose or nil
+        local pos=pose and type(pose.Position)=="table" and pose.Position or nil
+        if (kind and (kind.Boat~=nil or kind.Flight~=nil)) or (tune and (tune.Boat~=nil or tune.Flight~=nil))
+            or not pos or type(sim.Params)~="table" or type(sim.Overlap)~="table" then
+            self.waterDriveActive=false
+            return true,original(sim,dt,input)
+        end
+        local px,py,pz=tonumber(pos.X),tonumber(pos.Y),tonumber(pos.Z)
+        if not (px and py and pz and C.finite(px) and C.finite(py) and C.finite(pz)) then
+            self.waterDriveActive=false
+            return true,original(sim,dt,input)
+        end
+        local surf=self:waterDriveWaterAt(px,pz,py)
+        if not C.finite(surf) then
+            self.waterDriveActive=false
+            return true,original(sim,dt,input)
+        end
+        -- 垂直窗口：水面低于车轮悬挂最大下探范围（桥/高架高于水面很多）或高于车身原点 3 studs 以上时不干预。
+        -- 岸边的沙地/路面若高于水面，原生悬挂射线会优先命中更高更近的陆地，因此上下岸自然过渡。
+        local maxReach=waterDriveMaxReach(sim)
+        if surf<py-maxReach or surf>py+3 then
+            self.waterDriveActive=false
+            return true,original(sim,dt,input)
+        end
+        local plate=ensureWaterDrivePlate(self)
+        if not plate then
+            self.waterDriveActive=false
+            return true,original(sim,dt,input)
+        end
+        plate.CFrame=CFrame.new(px,surf-WATER_PLATE_THICK*0.5,pz)
+        local overlap=sim.Overlap
+        local oldFilter=overlap.FilterDescendantsInstances
+        local newFilter={}
+        if type(oldFilter)=="table" then
+            for _,inst in ipairs(oldFilter) do newFilter[#newFilter+1]=inst end
+        end
+        newFilter[#newFilter+1]=plate
+        overlap.FilterDescendantsInstances=newFilter
+        plate.CanCollide=true
+        local packed=table.pack(pcall(original,sim,dt,input))
+        plate.CanCollide=false
+        overlap.FilterDescendantsInstances=oldFilter
+        if not packed[1] then
+            return false,tostring(packed[2])
+        end
+        -- 清掉本步子步的水阻残留（只在支撑于水面时），让轮胎按 Asphalt 干地抓地与极速行驶。
+        sim.Sunk=0
+        sim.Water=nil
+        if type(sim.Wheels)=="table" then
+            for _,w in ipairs(sim.Wheels) do
+                if type(w)=="table" then w.Wet=0 end
+            end
+        end
+        self.waterDriveWaterY=surf
+        self.waterDriveActive=true
+        return true,table.unpack(packed,2,packed.n)
+    end
+
+    function R:ensureWaterDriveSim(sim)
+        if type(sim)~="table" or type(sim.Step)~="function" then return false,"当前载具物理实例尚未就绪" end
+        local hooked=self.waterDriveSim~=nil and self.waterDriveSim==sim and self.ledger.Groups~=nil and self.ledger.Groups.waterDrive~=nil
+        if hooked then return true end
+        if self.waterDriveSim~=nil or (self.ledger.Groups and self.ledger.Groups.waterDrive) then
+            clearWaterDrive(self,nil)
+        end
+        local original=sim.Step
+        local function wrappedStep(stepSelf,dt,input)
+            if not R.running or not R.settings.waterDrive or stepSelf~=R.waterDriveSim or type(dt)~="number" then
+                return original(stepSelf,dt,input)
+            end
+            local results=table.pack(pcall(R.stepWaterDrive,R,stepSelf,original,dt,input))
+            if results[1] and results[2]==true then
+                return table.unpack(results,3,results.n)
+            end
+            if results[1] then
+                -- 原生 Step 自身报错：只清理一次并向外抛出原错误，绝不重复执行一次原生物理步进。
+                pcall(clearWaterDrive,R,nil)
+                pcall(R.off,R,"waterDrive","水上开运行异常已自动关闭："..tostring(results[3]))
+                error(results[3],0)
+            end
+            -- 托板准备/参数处理在调用原生 Step 之前抛错：清理并补跑一次原生 Step，保证车辆物理不断帧。
+            pcall(clearWaterDrive,R,nil)
+            pcall(R.off,R,"waterDrive","水上开准备阶段异常已自动关闭："..tostring(results[2]))
+            return original(stepSelf,dt,input)
+        end
+        self.waterDriveSim=sim
+        self.waterDriveOrigStep=original
+        local ok,err=pcall(function() self:patch("waterDrive",sim,"Step",wrappedStep) end)
+        if not ok then
+            self.waterDriveSim=nil
+            self.ledger:restore("waterDrive")
+            return false,tostring(err)
+        end
+        return true
+    end
+
+    function R:syncWaterDrive()
+        if not self.settings.waterDrive then
+            if self.waterDriveSim~=nil or self.waterDrivePlate~=nil or (self.ledger.Groups and self.ledger.Groups.waterDrive) then
+                self:stopWaterDrive()
+            else
+                self.waterDriveStatusText="未开启 · 开启后驾驶陆地载具可在水面行驶"
+            end
+            return true
+        end
+        local drive=self:module("Drive")
+        if type(drive)~="table" or type(drive.GetCar)~="function" or type(drive.IsDriving)~="function" then
+            self.waterDriveActive=false
+            self.waterDriveStatusText="等待载具驾驶模块（Drive）就绪"
+            return true
+        end
+        local ok,car,driving=pcall(function() return drive.GetCar(),drive.IsDriving() end)
+        if not ok or not driving or type(car)~="table" then
+            if self.waterDriveSim~=nil or self.waterDrivePlate~=nil then clearWaterDrive(self,nil) end
+            self.waterDriveActive=false
+            self.waterDriveStatusText="待命 · 当前未驾驶载具（开关保持开启，驾驶陆地载具后自动生效）"
+            return true
+        end
+        local sim=car.Sim
+        local kind=(type(sim)=="table" and type(sim.Kind)=="table" and sim.Kind) or (type(car.Kind)=="table" and car.Kind or nil)
+        local tune=type(sim)=="table" and type(sim.Tune)=="table" and sim.Tune or nil
+        if (kind and (kind.Boat~=nil or kind.Flight~=nil)) or (tune and (tune.Boat~=nil or tune.Flight~=nil)) then
+            if self.waterDriveSim~=nil or self.waterDrivePlate~=nil then clearWaterDrive(self,nil) end
+            self.waterDriveActive=false
+            self.waterDriveStatusText="当前为船只/飞行器 · 原生已能在水中/空中行驶，本功能不干预（换陆地载具后自动生效）"
+            return true
+        end
+        local okHook,err=self:ensureWaterDriveSim(sim)
+        if not okHook then
+            self.waterDriveActive=false
+            self.waterDriveStatusText="待命 · "..tostring(err)
+            return true
+        end
+        if self.waterDriveActive and self.waterDriveWaterY~=nil then
+            self.waterDriveStatusText=string.format("水面行驶中 · 实时水面高度 %.2f（轮胎抓地按干地计算）",self.waterDriveWaterY)
+        else
+            self.waterDriveStatusText="已生效待命 · 驶上水面自动托住车轮（陆地/桥面上方保持原生物理）"
+        end
+        return true
+    end
+
+    R:every("motion/waterDrive",0.1,function()
+        local ok,message=pcall(R.syncWaterDrive,R)
+        if not ok then
+            pcall(clearWaterDrive,R,nil)
+            R.waterDriveStatusText="运行异常，已关闭并还原"
+            R:off("waterDrive",tostring(message))
         end
     end)
     function R:stopNavigation()
@@ -11181,6 +11453,12 @@ return function(R)
                 end
             else
                 self:stopWheelHeight();self.wheelHeightStatusText="未开启 · 需在载具上开启（自动识别轮子数量）"
+            end
+        elseif name=="waterDrive" then
+            local ok,message=pcall(self.syncWaterDrive,self)
+            if not ok then
+                pcall(self.stopWaterDrive,self)
+                self:off("waterDrive",tostring(message))
             end
         end
     end
@@ -14386,6 +14664,15 @@ return function(R, MakeLibrary, InstallStatus)
         paintWheelUI(data)
     end
     R:every("UI/wheelHeight",0.1,syncWheelUI)
+    left=tabs["载具"]:AddLeftGroupbox("水上开")
+    toggle(left,"waterDrive","水上开")
+    local waterDriveStatusLabel=left:AddLabel("未开启 · 开启后驾驶陆地载具可在水面行驶",true)
+    left:AddLabel("开启后驾驶汽车驶上水面时自动托住车轮，可在水面直接行驶；开回岸上自动恢复陆地物理。待命式开关：没上车也保持开启，F8/停止/卸载关闭并清理。船和飞行器不干预；桥或高架在水面上方时不会把车吸到水面。",true)
+    local lastWaterDriveText="未开启 · 开启后驾驶陆地载具可在水面行驶"
+    R:every("UI/waterDrive",0.15,function()
+        local text=tostring(R.waterDriveStatusText or "未开启")
+        if text~=lastWaterDriveText then lastWaterDriveText=text;waterDriveStatusLabel:SetText(text) end
+    end)
     right=tabs["载具"]:AddRightGroupbox("定位")
     button(right,"最近载具位置",function()
         local _,_,root=R:body();assert(root,"等待角色")
@@ -14591,13 +14878,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.16-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.17-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,
@@ -14629,7 +14916,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         AnimationManager="Gameplay/AnimationManager",CustomAnimation="Gameplay/CustomAnimation",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
-        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",VehicleBody="Client/Vehicles/Body",VehiclePresentation="Client/Vehicles/Presentation",
+        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",Sea="Gameplay/World/Sea",VehicleBody="Client/Vehicles/Body",VehiclePresentation="Client/Vehicles/Presentation",
         Tasks="Client/Tasks",TaskDefs="Gameplay/Progression/Tasks",Heist="Client/Heist",HeistRules="Gameplay/World/Heist",
         Loot="Client/Loot",Lock="Client/Lockpick",LockRing="Client/Lockpick/Ring",LockRules="Gameplay/World/Lockpick",
         Pocket="Client/Pickpocket",PocketBar="Client/Pickpocket/Bar",PocketRules="Gameplay/World/Pickpocket",
@@ -14821,20 +15108,20 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","wheelHeight"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","wheelHeight","waterDrive"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive"}) do self.ledger:restore(group) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
