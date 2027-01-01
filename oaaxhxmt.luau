@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.23-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.24-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -8649,10 +8649,10 @@ return function(R)
         if not ok then self.ledger:restore("aim");error(message,0) end
     end
     R:every("combat/targets",0.04,function()
-        if R:blocked() then R:restoreSilentBulletHooks();R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
+        if R:blocked() then R:restoreSilentBulletHooks();if R.ledger.Groups.aim then R.ledger:restore("aim") end;R.target=nil;R.autoWallTarget=nil;R:releaseInputs();return end
         local st=R.settings
         local taskFight=R.taskNeedsKill and R:taskNeedsKill()
-        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.muzzlePeek or st.muzzleExtend or taskFight) then R:restoreSilentBulletHooks();R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
+        if not (st.aim or st.silent or st.ragebot or st.autoCombat or st.trigger or st.autoWall or st.farm or st.manager or st.tk or st.laser or st.wallPreview or R.advAimEnabled or st.smartTarget or st.autoThrow or st.autoCombo or st.autoPowers or st.autoCloak or st.autoTrain or st.autoSilk or st.teleportAim or st.skillSilentAim or st.bulletTeleport or st.muzzlePeek or st.muzzleExtend or taskFight) then R:restoreSilentBulletHooks();if R.ledger.Groups.aim then R.ledger:restore("aim") end;R.target=nil;R.ragebotTarget=nil;R.autoWallTarget=nil;return end
         R.target=R:selectTarget(st.farm or R.activeJob=="farm" or taskFight)
         if st.ragebot then
             R.ragebotTarget=R:selectRageTarget()
@@ -9030,53 +9030,186 @@ return function(R)
         if not results[1] then error(results[2],0) end
         return table.unpack(results,2,results.n)
     end
-    function R:installTeleportHooks()
-        if self.ledger.Groups.teleport then
-            assert(self.ledger:owned("teleport"),"子弹传送接口所有权改变")
-            return true
+    -- Shared Network.Send chain coordinator.
+    -- Howitzer (channel "Howitzer") and teleport/closeDir/silentBullet (Weapons Fire,
+    -- mutually exclusive with one another) all share network.Send. Previously each
+    -- group overwrote network.Send independently and asserted ledger:owned, while
+    -- ensureHowitzerGrabHook re-wrapped network.Send on top every 0.2s. That made the
+    -- next combat/targets tick throw "改子弹模式接口所有权改变" and disabled 26 combat
+    -- switches at once. One per-instance chain composes cached layer closures in a
+    -- fixed order (howitzerGrab innermost -> teleport -> closeDir -> silentBullet
+    -- outermost) and mirrors ledger entries so ledger:owned(group) is true while
+    -- active, and ledger:restore(group) unlinks only that layer (entry.Original is
+    -- the cached chain function without this layer). No per-tick field writes when
+    -- the composed top function has not changed.
+    local NET_SEND_LAYERS={"howitzerGrab","teleport","closeDir","silentBullet"}
+    local netSendLayerFactories={}
+    local function netSendChainState(self,network)
+        local st=self.netSendChain
+        if st and st.Network==network and type(st.Base)=="function" then
+            if network.Send~=self.netSendTop and not st.Known[network.Send] then
+                st.Base=network.Send
+                st.Known={[st.Base]=true}
+                st.Desired={}
+                st.Cache={}
+                for _,key in ipairs(NET_SEND_LAYERS) do
+                    local entries=self.ledger.Groups[key]
+                    if entries then
+                        local kept={}
+                        for i=1,#entries do
+                            local e=entries[i]
+                            if not (e.Object==network and e.Key=="Send") then kept[#kept+1]=e end
+                        end
+                        self.ledger.Groups[key]=#kept>0 and kept or nil
+                    end
+                end
+            end
+            return st
         end
+        st={Network=network,Base=network.Send,Desired={},Cache={},Known={}}
+        if type(st.Base)=="function" then st.Known[st.Base]=true end
+        self.netSendChain=st
+        self.netSendTop=nil
+        return st
+    end
+    function R:syncNetworkSendChain(network)
+        network=network or self:module("Network")
+        if type(network)~="table" or type(network.Send)~="function" then return false end
+        local st=netSendChainState(self,network)
+        local function wrapLayer(key,nextFn)
+            local byNext=st.Cache[key]
+            if not byNext then byNext={};st.Cache[key]=byNext end
+            local hit=byNext[nextFn]
+            if hit then return hit end
+            local factory=netSendLayerFactories[key]
+            assert(type(factory)=="function","缺少 Network.Send 层工厂: "..tostring(key))
+            local fn=factory(network,nextFn)
+            assert(type(fn)=="function","Network.Send 层工厂返回非函数: "..tostring(key))
+            byNext[nextFn]=fn
+            st.Known[fn]=true
+            return fn
+        end
+        local function build(skipKey)
+            local fn=st.Base
+            for _,key in ipairs(NET_SEND_LAYERS) do
+                if key~=skipKey and st.Desired[key] then fn=wrapLayer(key,fn) end
+            end
+            return fn
+        end
+        local top=build(nil)
+        if network.Send~=top then network.Send=top end
+        assert(network.Send==top,"Network.Send 写入回读失败")
+        self.netSendTop=top
+        for _,key in ipairs(NET_SEND_LAYERS) do
+            local entries=self.ledger.Groups[key]
+            if st.Desired[key] then
+                local sendEntry=nil
+                local kept={}
+                for i=1,#(entries or {}) do
+                    local e=entries[i]
+                    if e.Object==network and e.Key=="Send" then
+                        if not sendEntry then sendEntry=e end
+                    else
+                        kept[#kept+1]=e
+                    end
+                end
+                sendEntry=sendEntry or {}
+                sendEntry.Object,sendEntry.Key,sendEntry.Original,sendEntry.Value=network,"Send",build(key),top
+                kept[#kept+1]=sendEntry
+                self.ledger.Groups[key]=kept
+            elseif entries then
+                local kept={}
+                for i=1,#entries do
+                    local e=entries[i]
+                    if not (e.Object==network and e.Key=="Send") then kept[#kept+1]=e end
+                end
+                self.ledger.Groups[key]=#kept>0 and kept or nil
+            end
+        end
+        return true
+    end
+    function R:setNetworkSendLayer(group,active,network)
+        network=network or self:module("Network")
+        if type(network)~="table" then return false end
+        local st=netSendChainState(self,network)
+        local previous=st.Desired[group]==true
+        st.Desired[group]=active==true
+        local ok,message=pcall(function() self:syncNetworkSendChain(network) end)
+        if not ok then
+            st.Desired[group]=previous
+            pcall(function() self:syncNetworkSendChain(network) end)
+            error(message,0)
+        end
+        return true
+    end
+    function R:resetNetworkSendChain()
+        local st=self.netSendChain
+        self.netSendChain=nil
+        self.netSendTop=nil
+        if st and type(st.Network)=="table" and type(st.Base)=="function" then
+            if st.Known[st.Network.Send] or st.Network.Send==st.Base then
+                pcall(function() st.Network.Send=st.Base end)
+            end
+        end
+    end
+
+    netSendLayerFactories.teleport=function(network,nextFn)
+        return function(a1,a2,a3,a4,a5)
+            local networkSelf,channel,payload,extra1,extra2
+            if a1==network then
+                networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+            else
+                networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
+            end
+            local called,shifted=pcall(R.teleportPacket,R,channel,payload)
+            local targetPayload=(called and shifted) and shifted or payload
+            if networkSelf then return nextFn(networkSelf,channel,targetPayload,extra1,extra2) end
+            return nextFn(channel,targetPayload,extra1,extra2)
+        end
+    end
+    function R:installTeleportHooks()
         local network=self:module("Network")
         local presentation=self:module("GunPresentation")
         if not (type(network)=="table" and type(network.Send)=="function"
             and type(presentation)=="table" and type(presentation.Shot)=="function") then
             return false
         end
-        local nativeSend=network.Send
-        local nativeShot=presentation.Shot
+        self.sendShotInstalled=self.sendShotInstalled or {}
+        local currentShot=self.sendShotInstalled.teleport
         local ok,message=pcall(function()
-            R:patch("teleport",network,"Send",function(a1,a2,a3,a4,a5)
-                local networkSelf,channel,payload,extra1,extra2
-                if a1==network then
-                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
-                else
-                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
-                end
-                local called,shifted=pcall(R.teleportPacket,R,channel,payload)
-                local targetPayload=(called and shifted) and shifted or payload
-                if networkSelf then return nativeSend(networkSelf,channel,targetPayload,extra1,extra2) end
-                return nativeSend(channel,targetPayload,extra1,extra2)
-            end)
-            R:patch("teleport",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local selfArg=isColon and a1 or nil
-                local record=R.teleportShot
-                if record and C.vector(origin) and (origin-record.From).Magnitude<3
-                    and os.clock()-record.At<0.15 then
-                    R.teleportShot=nil
-                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
-                    if isColon then
-                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+            if not (currentShot and currentShot.Presentation==presentation and currentShot.Network==network
+                and presentation.Shot==currentShot.Fn and self.ledger.Groups.teleport) then
+                if self.ledger.Groups.teleport then self.ledger:restore("teleport") end
+                local nativeShot=presentation.Shot
+                local shotFn=function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local selfArg=isColon and a1 or nil
+                    local record=R.teleportShot
+                    if record and C.vector(origin) and (origin-record.From).Magnitude<3
+                        and os.clock()-record.At<0.15 then
+                        R.teleportShot=nil
+                        local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                        if isColon then
+                            return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                        end
+                        return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
                     end
-                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
+                    if isColon then
+                        return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
+                    end
+                    return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
                 end
-                if isColon then
-                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
-                end
-                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
-            end)
+                self:patch("teleport",presentation,"Shot",shotFn)
+                currentShot={Presentation=presentation,Network=network,Fn=shotFn}
+                self.sendShotInstalled.teleport=currentShot
+            end
+            self:setNetworkSendLayer("teleport",true,network)
         end)
         if not ok then
-            self.ledger:restore("teleport")
+            self.sendShotInstalled.teleport=nil
+            if self.ledger.Groups.teleport then self.ledger:restore("teleport") end
+            local okN,curNet=pcall(function() return self:module("Network") end)
+            if okN and type(curNet)=="table" then pcall(function() self:setNetworkSendLayer("teleport",false,curNet) end) end
             self:issue("teleport",message)
             return false
         end
@@ -9084,8 +9217,11 @@ return function(R)
     end
     function R:restoreTeleportHooks()
         self.teleportShot=nil
-        if not self.ledger.Groups.teleport then return true end
-        return self.ledger:restore("teleport")
+        if self.sendShotInstalled then self.sendShotInstalled.teleport=nil end
+        if self.ledger.Groups.teleport then self.ledger:restore("teleport") end
+        local okN,network=pcall(function() return self:module("Network") end)
+        if okN and type(network)=="table" then pcall(function() self:setNetworkSendLayer("teleport",false,network) end) end
+        return true
     end
     -- Fallback fast-forward: the native Bullets module stores local bullets in a
     -- list captured as an upvalue of Bullets.Fire/Step and walks each bullet along
@@ -9494,80 +9630,90 @@ return function(R)
         if delta.Magnitude<0.5 then return nil end
         return delta.Unit,point
     end
-    function R:installSilentBulletHooks()
-        if self.ledger.Groups.silentBullet then
-            assert(self.ledger:owned("silentBullet"),"改子弹模式接口所有权改变")
-            return true
+    netSendLayerFactories.silentBullet=function(network,nextFn)
+        return function(a1,a2,a3,a4,a5)
+            local networkSelf,channel,payload,extra1,extra2
+            if a1==network then
+                networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+            else
+                networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
+            end
+            if channel=="Weapons" or channel=="WeaponsUnreliable" then
+                if type(payload)=="table" and payload.A=="Fire" and C.vector(payload.O) then
+                    local now=os.clock()
+                    local key=nil
+                    if payload.I~=nil and C.finite(payload.T) then
+                        key=tostring(channel)..":"..tostring(payload.I)..":"..tostring(payload.T)
+                    end
+                    local prior=R.silentBulletSent
+                    if key and prior and prior.Key==key and now-prior.At<0.3 and (prior.Origin-payload.O).Magnitude<0.01 then
+                        -- WeaponsUnreliable resends the exact same Fire table 0.05s
+                        -- later. Reuse the first predicted direction and do not arm
+                        -- another local Shot record (that Shot already happened);
+                        -- re-solving later would send a second, further-lead packet
+                        -- for the same shot id and desync the server bullet.
+                        local copy=table.clone(payload)
+                        copy.D=prior.Direction
+                        if networkSelf then return nextFn(networkSelf,channel,copy,extra1,extra2) end
+                        return nextFn(channel,copy,extra1,extra2)
+                    end
+                    local okDir,dir,point=pcall(R.silentBulletDirection,R,payload.O)
+                    if okDir and dir then
+                        local copy=table.clone(payload)
+                        copy.D=dir
+                        if key then R.silentBulletSent={At=now,Key=key,Origin=payload.O,Direction=dir,Point=point} end
+                        R.silentBulletShot={At=now,Origin=payload.O,Direction=dir,Point=point}
+                        if networkSelf then return nextFn(networkSelf,channel,copy,extra1,extra2) end
+                        return nextFn(channel,copy,extra1,extra2)
+                    end
+                end
+            end
+            if networkSelf then return nextFn(networkSelf,channel,payload,extra1,extra2) end
+            return nextFn(channel,payload,extra1,extra2)
         end
+    end
+    function R:installSilentBulletHooks()
         local network=self:module("Network")
         local presentation=self:module("GunPresentation")
         if not (type(network)=="table" and type(network.Send)=="function"
             and type(presentation)=="table" and type(presentation.Shot)=="function") then
             return false
         end
-        local nativeSend=network.Send
-        local nativeShot=presentation.Shot
+        self.sendShotInstalled=self.sendShotInstalled or {}
+        local currentShot=self.sendShotInstalled.silentBullet
         local ok,message=pcall(function()
-            R:patch("silentBullet",network,"Send",function(a1,a2,a3,a4,a5)
-                local networkSelf,channel,payload,extra1,extra2
-                if a1==network then
-                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
-                else
-                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
-                end
-                if channel=="Weapons" or channel=="WeaponsUnreliable" then
-                    if type(payload)=="table" and payload.A=="Fire" and C.vector(payload.O) then
-                        local now=os.clock()
-                        local key=nil
-                        if payload.I~=nil and C.finite(payload.T) then
-                            key=tostring(channel)..":"..tostring(payload.I)..":"..tostring(payload.T)
+            if not (currentShot and currentShot.Presentation==presentation and currentShot.Network==network
+                and presentation.Shot==currentShot.Fn and self.ledger.Groups.silentBullet) then
+                if self.ledger.Groups.silentBullet then self.ledger:restore("silentBullet") end
+                local nativeShot=presentation.Shot
+                local shotFn=function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local selfArg=isColon and a1 or nil
+                    local record=R.silentBulletShot
+                    if record and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
+                        R.silentBulletShot=nil
+                        local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                        if isColon then
+                            return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
                         end
-                        local prior=R.silentBulletSent
-                        if key and prior and prior.Key==key and now-prior.At<0.3 and (prior.Origin-payload.O).Magnitude<0.01 then
-                            -- WeaponsUnreliable resends the exact same Fire table 0.05s
-                            -- later. Reuse the first predicted direction and do not arm
-                            -- another local Shot record (that Shot already happened);
-                            -- re-solving later would send a second, further-lead packet
-                            -- for the same shot id and desync the server bullet.
-                            local copy=table.clone(payload)
-                            copy.D=prior.Direction
-                            if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
-                            return nativeSend(channel,copy,extra1,extra2)
-                        end
-                        local okDir,dir,point=pcall(R.silentBulletDirection,R,payload.O)
-                        if okDir and dir then
-                            local copy=table.clone(payload)
-                            copy.D=dir
-                            if key then R.silentBulletSent={At=now,Key=key,Origin=payload.O,Direction=dir,Point=point} end
-                            R.silentBulletShot={At=now,Origin=payload.O,Direction=dir,Point=point}
-                            if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
-                            return nativeSend(channel,copy,extra1,extra2)
-                        end
+                        return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
                     end
-                end
-                if networkSelf then return nativeSend(networkSelf,channel,payload,extra1,extra2) end
-                return nativeSend(channel,payload,extra1,extra2)
-            end)
-            R:patch("silentBullet",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local selfArg=isColon and a1 or nil
-                local record=R.silentBulletShot
-                if record and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
-                    R.silentBulletShot=nil
-                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
                     if isColon then
-                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                        return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
                     end
-                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
+                    return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
                 end
-                if isColon then
-                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
-                end
-                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
-            end)
+                self:patch("silentBullet",presentation,"Shot",shotFn)
+                currentShot={Presentation=presentation,Network=network,Fn=shotFn}
+                self.sendShotInstalled.silentBullet=currentShot
+            end
+            self:setNetworkSendLayer("silentBullet",true,network)
         end)
         if not ok then
-            self.ledger:restore("silentBullet")
+            self.sendShotInstalled.silentBullet=nil
+            if self.ledger.Groups.silentBullet then self.ledger:restore("silentBullet") end
+            local okN,curNet=pcall(function() return self:module("Network") end)
+            if okN and type(curNet)=="table" then pcall(function() self:setNetworkSendLayer("silentBullet",false,curNet) end) end
             self.silentBulletShot=nil
             self:issue("silentMode",message)
             return false
@@ -9577,8 +9723,11 @@ return function(R)
     function R:restoreSilentBulletHooks()
         self.silentBulletShot=nil
         self.silentBulletSent=nil
-        if not self.ledger.Groups.silentBullet then return true end
-        return self.ledger:restore("silentBullet")
+        if self.sendShotInstalled then self.sendShotInstalled.silentBullet=nil end
+        if self.ledger.Groups.silentBullet then self.ledger:restore("silentBullet") end
+        local okN,network=pcall(function() return self:module("Network") end)
+        if okN and type(network)=="table" then pcall(function() self:setNetworkSendLayer("silentBullet",false,network) end) end
+        return true
     end
 
     -- Ragebot firing policy: drive the native primary-input trigger on the
@@ -9786,71 +9935,79 @@ return function(R)
     -- native Leave/ShotAim otherwise compute D toward the crosshair. Redirect Fire.D
     -- and local Shot direction (plus Claim's captured scatter upvalue) to the
     -- close-muzzle target point, using the proven silentBullet pattern.
-    function R:installCloseDirHooks()
-        if self.ledger.Groups.closeDir then
-            if self.closeDirNetwork==self:module("Network") then
-                assert(self.ledger:owned("closeDir"),"贴近方向接口所有权改变")
-                return true
+    netSendLayerFactories.closeDir=function(network,nextFn)
+        local closeDir={}
+        return function(a1,a2,a3,a4,a5)
+            local networkSelf,channel,payload,extra1,extra2
+            if a1==network then
+                networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
+            else
+                networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
             end
-            self.ledger:restore("closeDir")
+            local shift=R.muzzleShift
+            if (channel=="Weapons" or channel=="WeaponsUnreliable") and type(payload)=="table"
+                and payload.A=="Fire" and C.vector(payload.O) and not R:blocked()
+                and shift and shift.Source=="teleport" and C.vector(shift.AimPoint)
+                and muzzleSourceActive(R.settings,"teleport") then
+                local delta=shift.AimPoint-payload.O
+                if muzzleLength(delta)>=0.5 then
+                    local dir=delta.Unit
+                    local copy=table.clone(payload)
+                    copy.D=dir
+                    closeDir.At=os.clock();closeDir.Origin=payload.O;closeDir.Direction=dir
+                    R.closeDirShot=closeDir
+                    R.closeDirCount=(R.closeDirCount or 0)+1
+                    if networkSelf then return nextFn(networkSelf,channel,copy,extra1,extra2) end
+                    return nextFn(channel,copy,extra1,extra2)
+                end
+            end
+            if networkSelf then return nextFn(networkSelf,channel,payload,extra1,extra2) end
+            return nextFn(channel,payload,extra1,extra2)
         end
+    end
+    function R:installCloseDirHooks()
         local network=self:module("Network")
         local presentation=self:module("GunPresentation")
         if not (type(network)=="table" and type(network.Send)=="function"
             and type(presentation)=="table" and type(presentation.Shot)=="function") then
             return false
         end
-        local nativeSend=network.Send
-        local nativeShot=presentation.Shot
-        local closeDir={}
+        self.sendShotInstalled=self.sendShotInstalled or {}
+        local currentShot=self.sendShotInstalled.closeDir
         local ok,message=pcall(function()
-            R:patch("closeDir",network,"Send",function(a1,a2,a3,a4,a5)
-                local networkSelf,channel,payload,extra1,extra2
-                if a1==network then
-                    networkSelf,channel,payload,extra1,extra2=a1,a2,a3,a4,a5
-                else
-                    networkSelf,channel,payload,extra1,extra2=nil,a1,a2,a3,a4
-                end
-                local shift=R.muzzleShift
-                if (channel=="Weapons" or channel=="WeaponsUnreliable") and type(payload)=="table"
-                    and payload.A=="Fire" and C.vector(payload.O) and not R:blocked()
-                    and shift and shift.Source=="teleport" and C.vector(shift.AimPoint)
-                    and muzzleSourceActive(R.settings,"teleport") then
-                    local delta=shift.AimPoint-payload.O
-                    if muzzleLength(delta)>=0.5 then
-                        local dir=delta.Unit
-                        local copy=table.clone(payload)
-                        copy.D=dir
-                        closeDir.At=os.clock();closeDir.Origin=payload.O;closeDir.Direction=dir
-                        R.closeDirShot=closeDir
-                        R.closeDirCount=(R.closeDirCount or 0)+1
-                        if networkSelf then return nativeSend(networkSelf,channel,copy,extra1,extra2) end
-                        return nativeSend(channel,copy,extra1,extra2)
+            if not (currentShot and currentShot.Presentation==presentation and currentShot.Network==network
+                and presentation.Shot==currentShot.Fn and self.ledger.Groups.closeDir) then
+                if self.ledger.Groups.closeDir then self.ledger:restore("closeDir") end
+                local nativeShot=presentation.Shot
+                local shotFn=function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
+                    local selfArg=isColon and a1 or nil
+                    local record=R.closeDirShot
+                    if record and record.At and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
+                        R.closeDirShot=nil
+                        local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
+                        if isColon then
+                            return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                        end
+                        return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
                     end
-                end
-                if networkSelf then return nativeSend(networkSelf,channel,payload,extra1,extra2) end
-                return nativeSend(channel,payload,extra1,extra2)
-            end)
-            R:patch("closeDir",presentation,"Shot",function(a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local isColon,rig,origin,direction,onHit,seed,e1,e2,e3=wrapShotArgs(presentation,a1,a2,a3,a4,a5,a6,a7,a8,a9)
-                local selfArg=isColon and a1 or nil
-                local record=R.closeDirShot
-                if record and record.At and C.vector(origin) and (origin-record.Origin).Magnitude<3 and os.clock()-record.At<0.15 then
-                    R.closeDirShot=nil
-                    local wrappedHit=function(...) return callWithHitDirection(onHit,record.Direction,direction,...) end
                     if isColon then
-                        return nativeShot(selfArg,rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2,e3)
+                        return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
                     end
-                    return nativeShot(rig,record.Origin,record.Direction,wrappedHit,seed,e1,e2)
+                    return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
                 end
-                if isColon then
-                    return nativeShot(selfArg,rig,origin,direction,onHit,seed,e1,e2,e3)
-                end
-                return nativeShot(rig,origin,direction,onHit,seed,e1,e2)
-            end)
+                self:patch("closeDir",presentation,"Shot",shotFn)
+                currentShot={Presentation=presentation,Network=network,Fn=shotFn}
+                self.sendShotInstalled.closeDir=currentShot
+            end
+            self:setNetworkSendLayer("closeDir",true,network)
         end)
         if not ok then
-            self.ledger:restore("closeDir");self.closeDirShot=nil
+            self.sendShotInstalled.closeDir=nil
+            if self.ledger.Groups.closeDir then self.ledger:restore("closeDir") end
+            local okN,curNet=pcall(function() return self:module("Network") end)
+            if okN and type(curNet)=="table" then pcall(function() self:setNetworkSendLayer("closeDir",false,curNet) end) end
+            self.closeDirShot=nil
             self:issue("muzzle/closeDir",message)
             return false
         end
@@ -9859,10 +10016,12 @@ return function(R)
     end
     function R:restoreCloseDirHooks()
         self.closeDirShot=nil
-        if not self.ledger.Groups.closeDir then return true end
-        local ok=self.ledger:restore("closeDir")
-        if ok then self.closeDirNetwork=nil end
-        return ok
+        if self.sendShotInstalled then self.sendShotInstalled.closeDir=nil end
+        if self.ledger.Groups.closeDir then self.ledger:restore("closeDir") end
+        local okN,network=pcall(function() return self:module("Network") end)
+        if okN and type(network)=="table" then pcall(function() self:setNetworkSendLayer("closeDir",false,network) end) end
+        self.closeDirNetwork=nil
+        return true
     end
     local function findCloseFallbackTarget(bodyPos,maxReach)
         local best,bestD=nil,maxReach
@@ -10521,23 +10680,24 @@ return function(R)
         end
     end
 
+    netSendLayerFactories.howitzerGrab=function(network,nextFn)
+        return makeHowitzerNetworkSendWrapper(R,nextFn,network)
+    end
     function R:ensureHowitzerGrabHook()
         if not self.ledger then return end
-        local network=self:module("Network")
-        if type(network)=="table" and type(network.Send)=="function" then
-            local needSend=self.howitzerNetworkRef~=network or network.Send~=self.howitzerHookRef
-            if needSend then
-                pcall(function() self.ledger:restore("howitzerGrab") end)
-                self.howitzerNetworkRef,self.howitzerHookRef,self.howitzerOriginalSend=nil,nil,nil
-                local priorSend=network.Send
-                local wrapped=makeHowitzerNetworkSendWrapper(self,priorSend,network)
-                local okPatch=pcall(function() self:patch("howitzerGrab",network,"Send",wrapped) end)
-                if okPatch and network.Send==wrapped then
-                    self.howitzerNetworkRef=network
-                    self.howitzerHookRef=network.Send
-                    self.howitzerOriginalSend=priorSend
-                end
+        if self.settings.howitzerGrab and self.running then
+            local network=self:module("Network")
+            if type(network)=="table" and type(network.Send)=="function" then
+                self.howitzerNetworkRef=network
+                -- Cooperative chain layer: never steals Network.Send from silentBullet /
+                -- teleport / closeDir and never re-wraps it on every 0.2s tick.
+                self:setNetworkSendLayer("howitzerGrab",true,network)
+                self.howitzerHookRef=network.Send
             end
+        else
+            local okN,network=pcall(function() return self:module("Network") end)
+            if okN and type(network)=="table" then pcall(function() self:setNetworkSendLayer("howitzerGrab",false,network) end) end
+            self.howitzerNetworkRef,self.howitzerHookRef,self.howitzerOriginalSend=nil,nil,nil
         end
         local motion=self:extraModule("HowitzerMotion","Client/Howitzer/Motion")
         if type(motion)=="table" and type(motion.Aim)=="function" then
@@ -10564,7 +10724,11 @@ return function(R)
 
     function R:stopHowitzerGrab()
         if self.ledger then
-            pcall(function() self.ledger:restore("howitzerGrab") end)
+            local okN,network=pcall(function() return self:module("Network") end)
+            if okN and type(network)=="table" then
+                pcall(function() self:setNetworkSendLayer("howitzerGrab",false,network) end)
+            end
+            if self.ledger.Groups.howitzerGrab then pcall(function() self.ledger:restore("howitzerGrab") end) end
             pcall(function() self.ledger:restore("howitzerAim") end)
         end
         self.howitzerNetworkRef,self.howitzerHookRef,self.howitzerOriginalSend=nil,nil,nil
@@ -17897,7 +18061,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.23-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.24-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -18135,13 +18299,14 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","stopHowitzerGrab","stopPayloadCorridor"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
         for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","howitzerGrab","howitzerAim"}) do self.ledger:restore(group) end
+        if self.resetNetworkSendChain then pcall(self.resetNetworkSendChain,self) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
         self.revision=(self.revision or 0)+1
