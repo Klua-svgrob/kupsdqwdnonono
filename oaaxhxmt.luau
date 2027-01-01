@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.18-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.19-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -12185,6 +12185,1234 @@ return function(R)
             elseif self.ledger.Groups.quickSwitch then assert(self.ledger:restore("quickSwitch"),"快速切枪接口恢复失败") end
         end
     end
+    -- Gear protection: native insurance (auto cover/collect), home vault store/take,
+    -- pre-death snapshot, own ground drop pickup and post-respawn re-equip.
+    -- Uses native client/shared modules and serialized native Network:Send requests only.
+    local function gpMod(self,key)
+        local ok,m=pcall(self.module,self,key)
+        if ok and type(m)=="table" then return m end
+        return nil
+    end
+    local function gpAttr(obj,name)
+        if obj==nil then return nil end
+        local ok,v=pcall(function() return obj:GetAttribute(name) end)
+        if ok then return v end
+        return nil
+    end
+    local function gpDist(a,b)
+        if type(a)~="table" or type(b)~="table" then return math.huge end
+        local ax,ay,az=tonumber(a.X) or 0,tonumber(a.Y) or 0,tonumber(a.Z) or 0
+        local bx,by,bz=tonumber(b.X) or 0,tonumber(b.Y) or 0,tonumber(b.Z) or 0
+        local dx,dy,dz=ax-bx,ay-by,az-bz
+        return math.sqrt(dx*dx+dy*dy+dz*dz)
+    end
+    local function gpCopyArray(t)
+        local out={}
+        if type(t)=="table" then for i,v in ipairs(t) do out[i]=v end end
+        return out
+    end
+    local function gpShallowMap(t)
+        local out={}
+        if type(t)=="table" then for k,v in pairs(t) do out[k]=v end end
+        return out
+    end
+
+    function R:gearProtectNow()
+        if type(self.gearProtectClock)=="function" then
+            local ok,v=pcall(self.gearProtectClock)
+            if ok and type(v)=="number" then return v end
+        end
+        return os.clock()
+    end
+    function R:gearProtectState()
+        if not self.gearProtectData then
+            local now=self:gearProtectNow()
+            self.gearProtectData={
+                active=false,liveSnap=nil,frozenDeath=nil,hadDeath=false,
+                lastChar=nil,spawnAt=now,wasAlive=false,nextSnapAt=0,
+                missing={},recoveredDone={},intentionalStored={},deathSnapshotCounts=nil,
+                wearAttempts={},wearNextAt=0,equipAttempts=0,equipNextAt=0,
+                equipUserOverride=false,lastObservedEq=nil,autoEquipping=false,localBusy={},
+                netBusy=false,netToken=0,netStartAt=0,nextNetAt=0,cancelSeq=0,backoff={},
+                browseShop=nil,insChainActive=false,insChainManual=false,insChainToken=0,insChainStart=0,
+                vaultChainActive=false,vaultChainManual=false,vaultChainToken=0,vaultChainStart=0,
+                insureCooldownUntil=0,nextInsureCheckAt=0,nextPickupAt=0,vaultNextAt=0,
+                travel=nil,travelChar=nil,navNextAt=0,eventText=nil,eventUntil=0,
+            }
+        end
+        return self.gearProtectData
+    end
+    function R:gearProtectNotify(text)
+        text=tostring(text or "")
+        if text=="" then return end
+        if type(self.notify)=="function" then pcall(self.notify,self,text);return end
+        if self.library and type(self.library.Notify)=="function" then pcall(self.library.Notify,self.library,text,4) end
+    end
+    function R:gearProtectSetStatus(text)
+        self.gearProtectStatusText=tostring(text or "")
+    end
+    function R:gearProtectEvent(text,duration,notifyToo)
+        local st=self:gearProtectState()
+        st.eventText=tostring(text or "")
+        st.eventUntil=self:gearProtectNow()+(duration or 12)
+        self:gearProtectSetStatus(st.eventText)
+        if notifyToo then self:gearProtectNotify(st.eventText) end
+    end
+    function R:gearProtectInstancePos(instance)
+        if instance==nil then return nil end
+        local okP,p=pcall(function() return instance.Position end)
+        if okP and type(p)=="table" and tonumber(p.X) then return p end
+        local okM,mp=pcall(function()
+            if type(instance.IsA)=="function" and instance:IsA("BasePart") then return instance.Position end
+            local part=instance.PrimaryPart or instance:FindFirstChild("HumanoidRootPart") or instance:FindFirstChild("Root")
+            if part and part.Position then return part.Position end
+            return instance:GetPivot().Position
+        end)
+        if okM and type(mp)=="table" and tonumber(mp.X) then return mp end
+        return nil
+    end
+    function R:gearProtectRootState()
+        local character=self.Player and self.Player.Character
+        if character==nil then return nil,nil,nil,false end
+        local humanoid=nil
+        local okH,h=pcall(function() return character:FindFirstChildOfClass("Humanoid") end)
+        if okH then humanoid=h end
+        local root=nil
+        local okR,r=pcall(function() return character:FindFirstChild("HumanoidRootPart") end)
+        if okR then root=r end
+        local hp=humanoid and tonumber(humanoid.Health) or 0
+        local alive=(humanoid~=nil and root~=nil and hp>0 and gpAttr(character,"Dead")~=true)
+        if alive then
+            local ds=gpMod(self,"DeathState")
+            if ds and type(ds.IsAlive)=="function" then
+                local okD,v=pcall(ds.IsAlive,character)
+                if okD and type(v)=="boolean" then alive=alive and v end
+            end
+        end
+        return character,humanoid,root,alive
+    end
+    function R:gearProtectInCombat()
+        local tag=tonumber(gpAttr(self.Player,"CombatTag")) or 0
+        if tag<=0 then return false end
+        local serverNow=os.clock()
+        local okT,t=pcall(function() return self.Services.Workspace:GetServerTimeNow() end)
+        if okT and type(t)=="number" then serverNow=t end
+        return serverNow<tag
+    end
+    function R:gearProtectAbleToCounter()
+        local _,_,root,alive=self:gearProtectRootState()
+        if not alive or not root then return false,"dead" end
+        if self:gearProtectInCombat() then return false,"combat" end
+        for _,attr in ipairs({"Cuffed","Jailed","Ragdolled","Downed"}) do
+            if gpAttr(self.Player,attr)==true then return false,attr end
+        end
+        return true,nil
+    end
+    function R:gearProtectRawSlots()
+        local inv=self:module("Inventory")
+        local raw=(inv and type(inv.Slots)=="table") and inv.Slots or {}
+        local emptyVal=nil
+        local ir=gpMod(self,"InventoryRules")
+        if ir and type(ir.Empty)=="string" then emptyVal=ir.Empty end
+        local unique,seen,nonEmpty={},{},{}
+        for _,v in ipairs(raw) do
+            if type(v)=="string" and v~="" and v~=emptyVal then
+                nonEmpty[#nonEmpty+1]=v
+                if not seen[v] then seen[v]=true;unique[#unique+1]=v end
+            end
+        end
+        return raw,unique,nonEmpty
+    end
+    function R:gearProtectEquippedId()
+        local inv=self:module("Inventory")
+        if inv and type(inv.GetEquippedItem)=="function" then
+            local ok,id=pcall(inv.GetEquippedItem)
+            if ok and type(id)=="string" and id~="" then return id end
+        end
+        if inv and type(inv.Equipped)=="number" and type(inv.Slots)=="table" then
+            local id=inv.Slots[inv.Equipped]
+            if type(id)=="string" and id~="" then return id end
+        end
+        return nil
+    end
+    function R:gearProtectCarriedIds()
+        local _,unique=self:gearProtectRawSlots()
+        local character=self.Player and self.Player.Character
+        if character then
+            for _,attr in ipairs({"Vest","Helmet","Bag"}) do
+                local w=gpAttr(character,attr)
+                if type(w)=="string" and w~="" and not table.find(unique,w) then unique[#unique+1]=w end
+            end
+        end
+        return unique
+    end
+    function R:gearProtectCleanCover(raw,kitOverride)
+        local out={Items={},Claims={},Kit={},Recovering={},Tier=1,Record=0,Vip=false,First=false,Daily=false}
+        if type(raw)=="table" then
+            if type(raw.Items)=="table" then for k,v in pairs(raw.Items) do if type(k)=="string" and v then out.Items[k]=true end end end
+            if type(raw.Claims)=="table" then for _,v in ipairs(raw.Claims) do out.Claims[#out.Claims+1]=v end end
+            if type(raw.Kit)=="table" then out.Kit=raw.Kit end
+            if type(raw.Recovering)=="table" then for k,v in pairs(raw.Recovering) do if type(k)=="string" and v then out.Recovering[k]=true end end end
+            out.Tier=math.clamp(math.floor(tonumber(raw.Tier) or 1),1,4)
+            out.Record=tonumber(raw.Record) or 0
+            out.Vip=raw.Vip==true
+            out.First=raw.First==true
+            out.Daily=raw.Daily==true
+        end
+        if type(kitOverride)=="table" then out.Kit=kitOverride end
+        return out
+    end
+    function R:gearProtectCoverState()
+        local ps=gpMod(self,"State")
+        local raw=nil
+        if ps and type(ps.GetPath)=="function" then
+            local ok,v=pcall(ps.GetPath,self.Player,"Progression",{"Cover"})
+            if ok and type(v)=="table" then raw=v end
+        end
+        return self:gearProtectCleanCover(raw,nil)
+    end
+    function R:gearProtectCashBank()
+        local ps=gpMod(self,"State")
+        local cash,bank=nil,nil
+        if ps and type(ps.GetPath)=="function" then
+            local ok1,c=pcall(ps.GetPath,self.Player,"Progression",{"Cash"})
+            if ok1 and type(c)=="number" then cash=c end
+            local ok2,b=pcall(ps.GetPath,self.Player,"Progression",{"Bank"})
+            if ok2 and type(b)=="number" then bank=b end
+        end
+        return cash,bank
+    end
+    function R:gearProtectWeightInfo(character,nonEmpty)
+        local ir=gpMod(self,"InventoryRules")
+        local inv=self:module("Inventory")
+        local maxLoad=nil
+        if ir and type(ir.Limit)=="function" then
+            local ok,v=pcall(ir.Limit,character)
+            if ok and type(v)=="number" and v>0 then maxLoad=v end
+            if not maxLoad then local ok2,v2=pcall(ir.Limit,nil);if ok2 and type(v2)=="number" and v2>0 then maxLoad=v2 end end
+        end
+        if not maxLoad and inv and type(inv.Max)=="number" and inv.Max>0 then maxLoad=inv.Max end
+        if not maxLoad then maxLoad=math.huge end
+        local function wOf(id)
+            if ir and type(ir.Weight)=="function" then local ok,v=pcall(ir.Weight,id);if ok and type(v)=="number" then return math.max(0,v) end end
+            return 0
+        end
+        local load=0
+        if ir and type(ir.Load)=="function" then
+            local ok,v=pcall(ir.Load,nonEmpty,character)
+            if ok and type(v)=="number" then load=v end
+        else
+            for _,id in ipairs(nonEmpty) do load+=wOf(id) end
+        end
+        return load,maxLoad,wOf
+    end
+    function R:gearProtectBill(ins,list,cover)
+        if type(ins.Bill)=="function" then
+            local ok,bill=pcall(ins.Bill,list,{Record=cover.Record or 0,First=cover.First==true,Daily=cover.Daily==true,Vip=cover.Vip==true})
+            if ok and type(bill)=="table" and type(bill.Total)=="number" then return bill end
+        end
+        local total=0
+        for _,id in ipairs(list) do
+            local p=nil
+            if type(ins.Premium)=="function" then local ok,v=pcall(ins.Premium,id,cover.Record or 0,cover.Vip==true);if ok and type(v)=="number" then p=v end end
+            if not p and type(ins.Value)=="function" then local ok,v=pcall(ins.Value,id);if ok and type(v)=="number" then p=math.max(20,math.ceil(v*0.2/10)*10) end end
+            total+=tonumber(p) or 0
+        end
+        return {Total=total,Value=0,Off=0}
+    end
+    function R:gearProtectPlanInsure(slotsIds,cover,budget)
+        local ins=gpMod(self,"InsuranceRules")
+        local res={picked={},bill={Total=0,Value=0},overLimit={},overBudget={},blocked={},coveredCount=0,limit=0,straight=false,shortFunds=false,unavailable=false}
+        if not ins or type(ins.Listed)~="function" or type(ins.Value)~="function" or type(ins.Refusal)~="function" then
+            res.unavailable=true
+            return res
+        end
+        local tier=cover.Tier or 1
+        if type(ins.Limit)=="function" then local ok,l=pcall(ins.Limit,tier,cover.Vip==true);if ok and type(l)=="number" then res.limit=l end end
+        if type(ins.Tier)=="function" then local ok,t=pcall(ins.Tier,tier);if ok and type(t)=="table" and t.Straight==true then res.straight=true end end
+        local unique,seen={},{}
+        for _,id in ipairs(slotsIds) do
+            if type(id)=="string" and id~="" and not seen[id] then seen[id]=true;unique[#unique+1]=id end
+        end
+        local usedValue=0
+        for _,id in ipairs(unique) do
+            if cover.Items and cover.Items[id] then
+                res.coveredCount+=1
+                local ok,v=pcall(ins.Value,id)
+                if ok and type(v)=="number" then usedValue+=math.max(0,v) end
+            end
+        end
+        local remLimit=math.max(0,res.limit-usedValue)
+        local maxClaims=20
+        if type(ins.TUNING)=="table" and tonumber(ins.TUNING.MaxClaims) then maxClaims=tonumber(ins.TUNING.MaxClaims) end
+        local remainingSlots=res.straight and math.huge or math.max(0,maxClaims-#(cover.Claims or {}))
+        local cands={}
+        for _,id in ipairs(unique) do
+            if not (cover.Items and cover.Items[id]) then
+                local okL,listed=pcall(ins.Listed,id)
+                if not (okL and listed==true) then
+                    res.blocked[#res.blocked+1]=id
+                else
+                    local okR,refusal=pcall(ins.Refusal,id,cover.Kit or {},res.limit)
+                    if not okR or refusal~=nil then
+                        res.blocked[#res.blocked+1]=id
+                        res.blockReasons=res.blockReasons or {}
+                        if okR and type(refusal)=="string" then res.blockReasons[id]=refusal end
+                    else
+                        local okV,val=pcall(ins.Value,id)
+                        cands[#cands+1]={id=id,val=(okV and type(val)=="number") and math.max(0,val) or 0}
+                    end
+                end
+            end
+        end
+        table.sort(cands,function(a,b) if a.val~=b.val then return a.val>b.val end return a.id<b.id end)
+        local cash,bank=self:gearProtectCashBank()
+        local hasFunds=(type(cash)=="number" or type(bank)=="number")
+        local funds=(tonumber(cash) or 0)+(tonumber(bank) or 0)
+        budget=tonumber(budget) or tonumber(self.settings.gearProtectBudget) or 20000
+        local picked={}
+        local totalBill={Total=0,Value=0}
+        for _,c in ipairs(cands) do
+            if #picked>=remainingSlots then
+                res.overLimit[#res.overLimit+1]=c.id
+            elseif c.val>remLimit then
+                res.overLimit[#res.overLimit+1]=c.id
+            else
+                local tryList=gpCopyArray(picked)
+                tryList[#tryList+1]=c.id
+                local bill=self:gearProtectBill(ins,tryList,cover)
+                if bill.Total>budget then
+                    res.overBudget[#res.overBudget+1]=c.id
+                elseif hasFunds and bill.Total>funds then
+                    res.shortFunds=true
+                else
+                    picked[#picked+1]=c.id
+                    remLimit-=c.val
+                    totalBill=bill
+                end
+            end
+        end
+        res.picked=picked
+        res.bill=totalBill
+        return res
+    end
+    function R:gearProtectPlanCollect(cover,nonEmpty,character)
+        local ir=gpMod(self,"InventoryRules")
+        local inSlots={}
+        for _,id in ipairs(nonEmpty) do inSlots[id]=(inSlots[id] or 0)+1 end
+        local load,maxLoad,wOf=self:gearProtectWeightInfo(character,nonEmpty)
+        local ready,blocked=0,0
+        for _,entry in ipairs(cover.Claims or {}) do
+            local id=(type(entry)=="table" and entry.Id) or (type(entry)=="string" and entry or nil)
+            if type(id)=="string" and id~="" then
+                local repeats=false
+                if ir and type(ir.Repeats)=="function" then local ok,v=pcall(ir.Repeats,id);if ok and v==true then repeats=true end end
+                local w=wOf(id)
+                if (not inSlots[id] or repeats) and (maxLoad==math.huge or load+w<=maxLoad) then
+                    ready+=1
+                    load+=w
+                    if not repeats then inSlots[id]=(inSlots[id] or 0)+1 end
+                else
+                    blocked+=1
+                end
+            end
+        end
+        return ready,blocked
+    end
+    function R:gearProtectShopRange()
+        local sr=gpMod(self,"ShopsRules")
+        if sr and type(sr.TUNING)=="table" and type(sr.TUNING.Range)=="number" then return sr.TUNING.Range end
+        return 10
+    end
+    function R:gearProtectFindKeeper(rootPos)
+        local models,seen={},{}
+        local function add(m)
+            if m and type(m)=="table" and not seen[m] then
+                if gpAttr(m,"Shop")=="Insurance" and gpAttr(m,"Dead")~=true then
+                    local okP,p=pcall(function() return m.Parent end)
+                    if okP and p~=nil then seen[m]=true;models[#models+1]=m end
+                end
+            end
+        end
+        local col=self.Services and (self.Services.Collection or self.Services.CollectionService)
+        if col and type(col.GetTagged)=="function" then
+            local tag="ShopKeeper"
+            local sr=gpMod(self,"ShopsRules")
+            if sr and type(sr.KEEPER_TAG)=="string" then tag=sr.KEEPER_TAG end
+            local ok,list=pcall(function() return col:GetTagged(tag) end)
+            if ok and type(list)=="table" then for _,m in ipairs(list) do add(m) end end
+        end
+        if #models==0 then
+            local sr=gpMod(self,"ShopsRules")
+            if sr and type(sr.Keeper)=="function" then
+                local ok,m=pcall(sr.Keeper,"Insurance")
+                if ok then add(m) end
+            end
+        end
+        if #models==0 then
+            local okSh,sh=pcall(function() return self.Services.Workspace:FindFirstChild("Shops") end)
+            if okSh and sh and type(sh.GetChildren)=="function" then
+                local okC,children=pcall(function() return sh:GetChildren() end)
+                if okC and type(children)=="table" then for _,m in ipairs(children) do add(m) end end
+            end
+        end
+        local best,bestDist=nil,math.huge
+        local bestPos=nil
+        for _,m in ipairs(models) do
+            local pos=self:gearProtectInstancePos(m)
+            if pos then
+                local d=gpDist(pos,rootPos)
+                if d<bestDist then best,bestDist,bestPos=m,d,pos end
+            end
+        end
+        local shopId="Insurance"
+        if best then local s=gpAttr(best,"Shop");if type(s)=="string" and s~="" then shopId=s end end
+        return best,(best and bestDist or math.huge),shopId,bestPos
+    end
+    function R:gearProtectRequest(kind,channel,payload,opts,onDone)
+        if type(opts)=="function" then onDone=opts;opts=nil end
+        opts=type(opts)=="table" and opts or {}
+        if not self.running then return false,"not running" end
+        local st=self:gearProtectState()
+        if st.netBusy then return false,"busy" end
+        local network=self:module("Network")
+        if not network or type(network.Send)~="function" then return false,"network unavailable" end
+        local now=self:gearProtectNow()
+        st.netBusy=true
+        st.netToken=st.netToken+1
+        local myToken=st.netToken
+        local mySeq=st.cancelSeq
+        st.netStartAt=now
+        local gap=tonumber(opts.gap) or 1.2
+        st.nextNetAt=now+gap
+        task.spawn(function()
+            local co=coroutine.running()
+            if co and self.nativeTasks then self.nativeTasks[co]=true end
+            local ok,res=pcall(function() return network:Send(channel,payload,true) end)
+            if co and self.nativeTasks then self.nativeTasks[co]=nil end
+            local isCurrent=(st.netToken==myToken)
+            if isCurrent then st.netBusy=false end
+            if not isCurrent or not self.running or st.cancelSeq~=mySeq then return end
+            if type(onDone)=="function" then
+                local okCb,err=pcall(onDone,self,res,ok)
+                if not okCb and type(self.issue)=="function" then pcall(self.issue,self,"gearProtect",tostring(err)) end
+            end
+        end)
+        return true
+    end
+    function R:gearProtectCloseBrowse(shopId)
+        local st=self.gearProtectData
+        local sid=shopId or (st and st.browseShop)
+        if st and (not shopId or st.browseShop==shopId) then st.browseShop=nil end
+        if sid then
+            local network=gpMod(self,"Network")
+            if network and type(network.Send)=="function" then
+                pcall(function() network:Send("Shops",{Action="Browse",Open=false,Shop=sid}) end)
+            end
+        end
+    end
+    function R:gearProtectReasonText(reason)
+        local map={
+            ["Fighting"]="战斗中冷却",["Over your limit"]="超过保额上限",
+            ["Kit items can't be covered"]="套装物品不能投保",["Mythic gear can't be covered"]="Mythic 神话装备不能投保",
+        }
+        if map[reason] then return map[reason] end
+        return tostring(reason or "请求未通过")
+    end
+    function R:gearProtectRunInsurance(manual)
+        local st=self:gearProtectState()
+        local now=self:gearProtectNow()
+        if st.insChainActive then return false,"chain active" end
+        if not manual and now<(st.backoff.insure or 0) then return false,"backoff" end
+        local character,_,root,alive=self:gearProtectRootState()
+        if not alive or not root then
+            self:gearProtectEvent("角色死亡中：保留死亡前快照，复活后自动领理赔/捡掉落/重穿",4,manual==true)
+            return false,"dead"
+        end
+        local able,why=self:gearProtectAbleToCounter()
+        if not able then
+            local msg=(why=="combat" and "战斗中冷却：脱离战斗后自动投保/领理赔" or "当前状态受限（被铐/倒地/入狱）：恢复后自动处理")
+            self:gearProtectEvent(msg,5,manual==true)
+            return false,"not able"
+        end
+        local keeper,keeperDist,shopId=self:gearProtectFindKeeper(root.Position)
+        local allowRemote=self.settings.gearProtectRangeMode=="尝试远程请求"
+        local rangeLimit=math.max(4,self:gearProtectShopRange()-1)
+        if not keeper then
+            self:gearProtectEvent("未找到保险商人（Insurance Guy）· 快照与死亡掉落找回仍运行",6,manual==true)
+            return false,"no keeper"
+        end
+        if not allowRemote and keeperDist>rangeLimit then
+            self:gearProtectEvent("靠近保险商人后自动投保/领理赔（当前距离 "..math.floor(keeperDist).." 格）",3,false)
+            if manual then self:gearProtectNotify("未投保：需站在保险商人旁（9 格内）或将范围改为「尝试远程请求」") end
+            return false,"range"
+        end
+        local _,uniqueIds,nonEmpty=self:gearProtectRawSlots()
+        if not manual then
+            if now<(st.insureCooldownUntil or 0) then return false,"cooldown" end
+            local cover=self:gearProtectCoverState()
+            local insPlan=self.settings.gearProtectInsure and self:gearProtectPlanInsure(uniqueIds,cover,self.settings.gearProtectBudget) or nil
+            local collectReady=0
+            if self.settings.gearProtectCollect then collectReady=self:gearProtectPlanCollect(cover,nonEmpty,character) end
+            if (not insPlan or #insPlan.picked==0) and collectReady<=0 then
+                st.insureCooldownUntil=now+6
+                return false,"nothing"
+            end
+        end
+        st.insChainActive=true
+        st.insChainManual=manual==true
+        st.insChainStart=now
+        st.insChainToken=(st.insChainToken or 0)+1
+        local chainToken=st.insChainToken
+        local budget=self.settings.gearProtectBudget
+        local collectPrefix=""
+        local function validChain()
+            if not self.running or st.insChainToken~=chainToken then return false end
+            if not manual and not self.settings.gearProtect then return false end
+            return true
+        end
+        local function finishChain(text,delay,notifyUser)
+            if st.insChainToken==chainToken then st.insChainActive=false end
+            if delay then st.insureCooldownUntil=self:gearProtectNow()+delay end
+            self:gearProtectCloseBrowse(shopId)
+            self:gearProtectEvent(text,delay and math.min(20,math.max(8,delay)) or 12,notifyUser==true)
+        end
+        local doCoverStep,doCollectStep
+        doCoverStep=function(freshCover)
+            if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+            if not manual and not self.settings.gearProtectInsure then
+                finishChain(collectPrefix~="" and collectPrefix or "已领取理赔（自动投保开关未开启）",10,false)
+                return
+            end
+            local allIds=self:gearProtectCarriedIds()
+            local plan=self:gearProtectPlanInsure(allIds,freshCover,budget)
+            local note=collectPrefix
+            collectPrefix=""
+            if plan.unavailable then
+                finishChain("保险规则模块尚未加载，稍后重试",8,manual)
+                return
+            end
+            if #plan.picked==0 then
+                local msg
+                if #plan.overBudget>0 then
+                    msg=note.."部分未保：保费超单次预算上限（可调高预算滑块）；已保 "..plan.coveredCount.." 件"
+                elseif plan.shortFunds then
+                    msg=note.."现金/银行余额不足以支付保费；已保 "..plan.coveredCount.." 件"
+                elseif #plan.overLimit>0 then
+                    msg=note.."部分装备超档位保额上限（Tier "..tostring(freshCover.Tier).." 上限 $"..tostring(math.floor(plan.limit)).."）；已保 "..plan.coveredCount.." 件"
+                elseif #plan.blocked>0 then
+                    msg=note.."可保装备已投保（已保 "..plan.coveredCount.." 件）；Mythic/Session/套装等游戏禁止投保"
+                else
+                    msg=note.."装备均已受保险覆盖（已保 "..plan.coveredCount.." 件）"
+                end
+                finishChain(msg,12,manual)
+                return
+            end
+            local started=self:gearProtectRequest("insureCover","Shops",{Do="Cover",Action="Insurance",Shop=shopId,Items=plan.picked},{gap=1.5},function(r,res,ok)
+                if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+                if ok and type(res)=="table" and res.Ok==true then
+                    local paid=tonumber(res.Paid) or plan.bill.Total or 0
+                    local coveredCount=plan.coveredCount+#plan.picked
+                    if type(res.View)=="table" then
+                        local vc=self:gearProtectCleanCover(res.View,res.Kit)
+                        coveredCount=0
+                        for _,id in ipairs(self:gearProtectCarriedIds()) do if vc.Items[id] then coveredCount+=1 end end
+                    end
+                    finishChain(note.."已投保 "..tostring(#plan.picked).." 件（保费 $"..math.floor(paid+0.5).."），身上已保 "..coveredCount.." 件",10,true)
+                else
+                    local reason=(type(res)=="table" and type(res.Reason)=="string") and res.Reason or "请求未通过"
+                    st.backoff.insure=self:gearProtectNow()+25
+                    finishChain(note.."投保被服务器拒绝（"..self:gearProtectReasonText(reason).."），25 秒后重试",25,manual)
+                end
+            end)
+            if not started then finishChain("保险网络通道暂忙，稍后自动重试",8,manual) end
+        end
+        doCollectStep=function(freshCover)
+            if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+            local ready=0
+            if manual or self.settings.gearProtectCollect then
+                local _,_,nonEmptyNow=self:gearProtectRawSlots()
+                ready=self:gearProtectPlanCollect(freshCover,nonEmptyNow,character)
+            end
+            if ready<=0 then doCoverStep(freshCover);return end
+            local started=self:gearProtectRequest("insureCollect","Shops",{Do="Collect",Action="Insurance",Shop=shopId},{gap=1.5},function(r,res,ok)
+                if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+                if ok and type(res)=="table" and res.Ok==true then
+                    local got=type(res.Collected)=="table" and #res.Collected or ready
+                    collectPrefix="已领回理赔 "..tostring(got).." 件；"
+                    local nextCover=type(res.View)=="table" and self:gearProtectCleanCover(res.View,res.Kit) or freshCover
+                    doCoverStep(nextCover)
+                else
+                    local reason=(type(res)=="table" and type(res.Reason)=="string") and res.Reason or "领取未通过"
+                    st.backoff.collect=self:gearProtectNow()+20
+                    collectPrefix="领理赔未成功（"..self:gearProtectReasonText(reason).."）；"
+                    doCoverStep(freshCover)
+                end
+            end)
+            if not started then finishChain("保险领取请求暂忙，稍后重试",10,manual) end
+        end
+        local function sendOpenStep()
+            if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+            local started=self:gearProtectRequest("insureOpen","Shops",{Do="Open",Action="Insurance",Shop=shopId},{gap=1.0},function(r,res,ok)
+                if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+                if ok and type(res)=="table" and res.Ok==true and type(res.View)=="table" then
+                    doCollectStep(self:gearProtectCleanCover(res.View,res.Kit))
+                else
+                    local reason=(type(res)=="table" and type(res.Reason)=="string") and res.Reason or "查询失败"
+                    st.backoff.insure=self:gearProtectNow()+20
+                    finishChain("保险状态查询被拒绝（"..self:gearProtectReasonText(reason).."）",20,manual)
+                end
+            end)
+            if not started then finishChain("保险查询通道暂忙，稍后重试",10,manual) end
+        end
+        if st.browseShop~=shopId then
+            st.browseShop=shopId
+            local started=self:gearProtectRequest("browseOpen","Shops",{Action="Browse",Open=true,Shop=shopId},{gap=0.8},function(r,res,ok)
+                if not validChain() then self:gearProtectCloseBrowse(shopId);return end
+                if ok then sendOpenStep()
+                else
+                    st.backoff.insure=self:gearProtectNow()+20
+                    finishChain("打开保险柜台会话失败，20 秒后重试",20,manual)
+                end
+            end)
+            if not started then finishChain("网络通道暂忙，稍后重试",10,manual) end
+        else
+            sendOpenStep()
+        end
+        return true
+    end
+    function R:gearProtectFindVault(rootPos,perm)
+        local pc=gpMod(self,"PropertiesClient")
+        if not pc then return nil,false end
+        local function okCall(fn,...)
+            if type(fn)~="function" then return nil end
+            local ok,v=pcall(fn,...)
+            if ok then return v end
+            return nil
+        end
+        local candidates={}
+        local function push(v) if type(v)=="string" and v~="" and not table.find(candidates,v) then candidates[#candidates+1]=v end end
+        push(okCall(pc.At))
+        push(okCall(pc.Home))
+        push(okCall(pc.Warehouse))
+        local propsR=gpMod(self,"Properties")
+        if propsR and type(propsR.Sites)=="function" then
+            local sites=okCall(propsR.Sites)
+            if type(sites)=="table" then for _,s in ipairs(sites) do push(s) end end
+        end
+        local ownedFallback=nil
+        for _,site in ipairs(candidates) do
+            local allowed=false
+            if type(pc.Can)=="function" then allowed=(okCall(pc.Can,site,perm)==true)
+            elseif type(pc.Mine)=="function" then allowed=(okCall(pc.Mine,site)==true) end
+            if allowed then
+                if not ownedFallback then ownedFallback=site end
+                local inReach=false
+                if type(pc.VaultReach)=="function" then
+                    local reach=okCall(pc.VaultReach,site)
+                    if type(reach)=="function" then inReach=(okCall(reach,rootPos,0)==true)
+                    else inReach=(okCall(pc.At)==site) end
+                else
+                    inReach=(okCall(pc.At)==site)
+                end
+                if inReach then return site,true end
+            end
+        end
+        return ownedFallback,false
+    end
+    function R:gearProtectCopyBoxes(rawBoxes)
+        local out={}
+        if type(rawBoxes)~="table" then return out end
+        for _,b in ipairs(rawBoxes) do
+            if type(b)=="table" and type(b.Box)=="string" then
+                local slots={}
+                local rawSlots=type(b.Slots)=="table" and b.Slots or {}
+                local size=math.max(tonumber(b.Size) or 0,#rawSlots)
+                for i=1,size do slots[i]=rawSlots[i] end
+                out[b.Box]={Box=b.Box,Size=size,Slots=slots,Revision=tonumber(b.Revision) or 0}
+            end
+        end
+        return out
+    end
+    function R:gearProtectPlanStoreOps(rawSlots,boxes,character)
+        local sr=gpMod(self,"StorageRules")
+        local ops={}
+        if not sr or type(sr.BoxFor)~="function" or type(sr.Lock)~="function" then return ops end
+        local freeCount={}
+        for name,box in pairs(boxes) do
+            local free=0
+            for i=1,(box.Size or #box.Slots) do
+                local v=box.Slots[i]
+                if type(v)~="string" or v=="" then free+=1 end
+            end
+            freeCount[name]=free
+        end
+        local wornMap={}
+        if character then
+            for _,attr in ipairs({"Vest","Helmet","Bag"}) do
+                local w=gpAttr(character,attr)
+                if type(w)=="string" and w~="" then wornMap[w]=true end
+            end
+        end
+        local equippedId=self:gearProtectEquippedId()
+        local kit=(self:gearProtectCoverState().Kit) or {}
+        for slotIdx,id in ipairs(rawSlots) do
+            if type(id)=="string" and id~="" then
+                local inHand=(id==equippedId)
+                local worn=(wornMap[id]==true)
+                local okB,boxName=pcall(sr.BoxFor,id)
+                if okB and type(boxName)=="string" and boxName~="" and boxes[boxName] and (freeCount[boxName] or 0)>0 then
+                    local okL,reason=pcall(sr.Lock,id,inHand,worn,kit[id]==true,boxName)
+                    if okL and (reason==nil or reason==false) then
+                        ops[#ops+1]={id=id,from=slotIdx,box=boxName}
+                        freeCount[boxName]=freeCount[boxName]-1
+                    end
+                end
+            end
+        end
+        return ops
+    end
+    function R:gearProtectPlanTakeOps(boxes,rawSlots,character,maxCount)
+        local ir=gpMod(self,"InventoryRules")
+        local haveCounts={}
+        for _,id in ipairs(rawSlots) do if type(id)=="string" and id~="" then haveCounts[id]=(haveCounts[id] or 0)+1 end end
+        local load,maxLoad,wOf=self:gearProtectWeightInfo(character,rawSlots)
+        local missing=self:gearProtectState().missing or {}
+        local order={GunRack=1,VestRack=2,Vault=3,Serums=4}
+        local boxList={}
+        for name in pairs(boxes) do boxList[#boxList+1]=name end
+        table.sort(boxList,function(a,b) return (order[a] or 9)<(order[b] or 9) end)
+        local cands={}
+        for _,boxName in ipairs(boxList) do
+            local box=boxes[boxName]
+            for i=1,(box.Size or #box.Slots) do
+                local id=box.Slots[i]
+                if type(id)=="string" and id~="" then
+                    local repeats=false
+                    if ir and type(ir.Repeats)=="function" then local ok,v=pcall(ir.Repeats,id);if ok and v==true then repeats=true end end
+                    cands[#cands+1]={box=boxName,slot=i,id=id,repeats=repeats,priority=(missing[id] and missing[id]>0) and 0 or 1}
+                end
+            end
+        end
+        table.sort(cands,function(a,b) if a.priority~=b.priority then return a.priority<b.priority end return a.slot<b.slot end)
+        local ops={}
+        for _,c in ipairs(cands) do
+            if #ops>=(maxCount or 20) then break end
+            local duplicate=(haveCounts[c.id] or 0)>0 and not c.repeats
+            local w=wOf(c.id)
+            if not duplicate and (maxLoad==math.huge or load+w<=maxLoad) then
+                ops[#ops+1]={box=c.box,slot=c.slot,id=c.id}
+                haveCounts[c.id]=(haveCounts[c.id] or 0)+1
+                load+=w
+            end
+        end
+        return ops
+    end
+    function R:gearProtectRunVault(action,manual)
+        local st=self:gearProtectState()
+        local now=self:gearProtectNow()
+        if st.vaultChainActive or st.netBusy then return false,"busy" end
+        if not manual and now<(st.vaultNextAt or 0) then return false,"cooldown" end
+        local _,_,root,alive=self:gearProtectRootState()
+        if not alive or not root then return false,"dead" end
+        if not self:gearProtectAbleToCounter() then
+            if manual then self:gearProtectEvent("战斗中或状态受限，无法操作自家仓库",5,true) end
+            return false,"combat"
+        end
+        local perm=(action=="store") and "Store" or "Take"
+        local site,inReach=self:gearProtectFindVault(root.Position,perm)
+        if not site then
+            if manual then self:gearProtectEvent("未找到你有权限的自家房产仓库 / 小队仓库",6,true) else st.vaultNextAt=now+12;self:gearProtectEvent("仓库保护待命：未找到有存取权限的自家房产仓库",5,false) end
+            return false,"no site"
+        end
+        if not inReach then
+            local msg="需站在自家房产仓库（金库 / 枪架）旁再"..(action=="store" and "存入" or "取回")
+            if manual then self:gearProtectEvent(msg,8,true) else st.vaultNextAt=now+8;self:gearProtectEvent("仓库保护待命：靠近自家仓库（8 格内）自动存非手持装备",5,false) end
+            return false,"vault range"
+        end
+        st.vaultChainActive=true
+        st.vaultChainManual=manual==true
+        st.vaultChainStart=now
+        st.vaultChainToken=(st.vaultChainToken or 0)+1
+        local token=st.vaultChainToken
+        local boxes={}
+        local completed=0
+        local function validChain()
+            if not self.running or st.vaultChainToken~=token then return false end
+            if not manual and not self.settings.gearProtect then return false end
+            return true
+        end
+        local function finishVault(text,delay,notifyUser)
+            if st.vaultChainToken==token then st.vaultChainActive=false end
+            st.vaultNextAt=self:gearProtectNow()+(delay or 6)
+            self:gearProtectEvent(text,(delay and math.min(18,math.max(6,delay))) or 10,notifyUser==true)
+        end
+        local stepNext
+        stepNext=function()
+            if not validChain() then st.vaultChainActive=false;return end
+            local rawSlots=self:gearProtectRawSlots()
+            local ops={}
+            if action=="store" then
+                ops=self:gearProtectPlanStoreOps(rawSlots,boxes,self.Player and self.Player.Character)
+            else
+                ops=self:gearProtectPlanTakeOps(boxes,rawSlots,self.Player and self.Player.Character,2)
+            end
+            local op=ops[1]
+            if not op or completed>=(manual and 20 or 6) then
+                if action=="store" then st.vaultNextAt=self:gearProtectNow()+(manual and 2 or 15) end
+                local doneText
+                if completed>0 then doneText=(action=="store" and "已存入自家仓库 "..completed.." 件装备（绝不掉落）" or "已从自家仓库取回 "..completed.." 件装备")
+                else doneText=(action=="store" and "仓库旁检查完成：没有可继续存入的非手持装备（手中/穿戴/Mythic 除外）" or "仓库中暂时没有适合取回的空余装备（或背包已满/已有同款）") end
+                finishVault(doneText,action=="store" and (manual and 4 or 10) or 4,manual or completed>0)
+                return
+            end
+            local payload,kind
+            local box=boxes[op.box]
+            if action=="store" then
+                payload={Action="Store",Site=site,Box=op.box,Item=op.id,From=op.from,Revision=box.Revision}
+                kind="vaultStore"
+            else
+                if box.Slots[op.slot]~=op.id then
+                    local found=nil
+                    for i=1,(box.Size or #box.Slots) do if box.Slots[i]==op.id then found=i;break end end
+                    if not found then finishVault("仓库物品列表已变化，重新查询后重试",5,manual);return end
+                    op.slot=found
+                end
+                payload={Action="Take",Site=site,Box=op.box,Slot=op.slot,Revision=box.Revision}
+                kind="vaultTake"
+            end
+            local started=self:gearProtectRequest(kind,"Storage",payload,{gap=1.0},function(r,res,ok)
+                if not validChain() then st.vaultChainActive=false;return end
+                if ok and type(res)=="table" and res.Ok==true then
+                    local updated=false
+                    if type(res.Box)=="table" and type(res.Box.Box)=="string" then
+                        local c=self:gearProtectCopyBoxes({res.Box})
+                        for k,v in pairs(c) do boxes[k]=v end
+                        updated=true
+                    elseif type(res.Boxes)=="table" then
+                        boxes=self:gearProtectCopyBoxes(res.Boxes)
+                        updated=true
+                    end
+                    completed+=1
+                    if action=="store" then st.intentionalStored[op.id]=(st.intentionalStored[op.id] or 0)+1
+                    else
+                        st.intentionalStored[op.id]=math.max(0,(st.intentionalStored[op.id] or 0)-1)
+                        st.lastTakenAt=self:gearProtectNow()
+                    end
+                    if not updated then
+                        finishVault((action=="store" and "已存入 " or "已取回 ")..completed.." 件（仓库状态将在下次同步后继续）",4,manual)
+                        return
+                    end
+                    stepNext()
+                else
+                    local reason=(type(res)=="table" and type(res.Reason)=="string") and res.Reason or "服务器未接受"
+                    st.backoff.vault=self:gearProtectNow()+12
+                    finishVault((completed>0 and ("已处理 "..completed.." 件后") or "").."仓库操作停止（"..reason.."）",10,manual or true)
+                end
+            end)
+            if not started then finishVault("仓库请求通道忙，稍后重试",6,manual) end
+        end
+        local started=self:gearProtectRequest("vaultAll","Storage",{Action="All",Site=site},{gap=1.0},function(r,res,ok)
+            if not validChain() then st.vaultChainActive=false;return end
+            if ok and type(res)=="table" and res.Ok==true and type(res.Boxes)=="table" then
+                boxes=self:gearProtectCopyBoxes(res.Boxes)
+                stepNext()
+            else
+                local reason=(type(res)=="table" and type(res.Reason)=="string") and res.Reason or "查询仓库失败"
+                finishVault("查询仓库被拒绝（"..reason.."）",10,manual)
+            end
+        end)
+        if not started then finishVault("仓库网络通道暂忙",5,manual) end
+        return started
+    end
+    function R:gearProtectManualInsure()
+        return self:gearProtectRunInsurance(true)
+    end
+    function R:gearProtectManualVault(action)
+        if action~="store" and action~="take" then return false end
+        return self:gearProtectRunVault(action,true)
+    end
+    function R:gearProtectToggleTravel(kind)
+        local st=self:gearProtectState()
+        if st.travel==kind then
+            st.travel=nil
+            if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+            self:gearProtectEvent("已停止自动前往目标",5,false)
+            return false
+        end
+        if kind~="insurance" and kind~="drop" then return false end
+        st.travel=kind
+        st.travelChar=self.Player and self.Player.Character
+        st.navNextAt=0
+        self:gearProtectEvent(kind=="insurance" and "开始自动前往最近的保险商人（按 WASD 可取消）" or "开始自动前往掉落装备 / 死亡地点（按 WASD 可取消）",6,true)
+        return true
+    end
+    function R:gearProtectGroundMissingInfo(rootPos,scanRange)
+        local okMisc,misc=pcall(function() return self.Services.Workspace:FindFirstChild("Misc") end)
+        if not okMisc or not misc then return nil,math.huge end
+        local okW,weapons=pcall(function() return misc:FindFirstChild("Weapons") end)
+        if not okW or not weapons or type(weapons.GetChildren)~="function" then return nil,math.huge end
+        local okC,children=pcall(function() return weapons:GetChildren() end)
+        if not okC or type(children)~="table" then return nil,math.huge end
+        local st=self:gearProtectState()
+        local missing=st.missing or {}
+        local nearestPos,nearestDist=nil,math.huge
+        local bestPickup,bestPickupDist,bestId=nil,math.huge,nil
+        local count=0
+        for _,m in ipairs(children) do
+            count+=1
+            if count>120 then break end
+            local okN,name=pcall(function() return m.Name end)
+            if okN and type(name)=="string" and (missing[name] or 0)>0 then
+                local pos=self:gearProtectInstancePos(m)
+                if pos then
+                    local d=gpDist(pos,rootPos)
+                    if d<nearestDist then nearestDist=d;nearestPos=pos end
+                    local prompt=nil
+                    local okPr,p=pcall(function() return m:FindFirstChild("Pickup",true) end)
+                    if okPr and p then prompt=p end
+                    local promptEnabled=true
+                    local maxAct=8
+                    if prompt then
+                        local okE,enabled=pcall(function() return prompt.Enabled end)
+                        if okE and enabled==false then promptEnabled=false end
+                        local okM,ma=pcall(function() return prompt.MaxActivationDistance end)
+                        if okM and type(ma)=="number" and ma>0 then maxAct=math.min(10,ma) else maxAct=8 end
+                        local okT,ptext=pcall(function() return prompt.ActionText end)
+                        if okT and type(ptext)=="string" and string.find(ptext,"Swap",1,true) then
+                            local eqHeld=self:gearProtectEquippedId()
+                            if eqHeld and eqHeld~="" and eqHeld~=name then promptEnabled=false end
+                        end
+                    end
+                    if d<=maxAct and d<=scanRange then
+                        local ir=gpMod(self,"InventoryRules")
+                        local repeats=false
+                        if ir and type(ir.Repeats)=="function" then local ok,v=pcall(ir.Repeats,name);if ok and v==true then repeats=true end end
+                        local _,_,nonEmpty=self:gearProtectRawSlots()
+                        local already=table.find(nonEmpty,name)~=nil
+                        if repeats or not already then
+                            local character=self.Player and self.Player.Character
+                            local load,maxLoad,wOf=self:gearProtectWeightInfo(character,nonEmpty)
+                            if (maxLoad==math.huge or load+wOf(name)<=maxLoad) and promptEnabled and d<bestPickupDist then
+                                bestPickup,bestPickupDist,bestId=m,d,name
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return {pickup=bestPickup,pickupDist=bestPickupDist,pickupId=bestId,nearestPos=nearestPos,nearestDist=nearestDist,scanned=count},nearestDist
+    end
+    function R:gearProtectTick()
+        local st=self:gearProtectState()
+        local now=self:gearProtectNow()
+        if st.netBusy and now-(st.netStartAt or 0)>25 then
+            st.netToken=st.netToken+1
+            st.netBusy=false
+        end
+        if st.insChainActive and now-(st.insChainStart or 0)>30 then
+            st.insChainToken=st.insChainToken+1
+            st.insChainActive=false
+            self:gearProtectCloseBrowse()
+        end
+        if st.vaultChainActive and now-(st.vaultChainStart or 0)>30 then
+            st.vaultChainToken=st.vaultChainToken+1
+            st.vaultChainActive=false
+        end
+
+        -- Manual travel works independently of the master switch until stopped, death or manual WASD.
+        if st.travel then
+            local character,_,root,alive=self:gearProtectRootState()
+            if not alive or not root or character~=st.travelChar then
+                st.travel=nil
+                if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+            else
+                local manualMove=false
+                local inputObj=self.Services and self.Services.Input
+                if inputObj and type(inputObj.IsKeyDown)=="function" then
+                    for _,code in ipairs({"W","A","S","D"}) do
+                        local key=Enum.KeyCode[code]
+                        local okK,down=pcall(function() return inputObj:IsKeyDown(key) end)
+                        if okK and down==true then manualMove=true;break end
+                    end
+                end
+                if manualMove then
+                    st.travel=nil
+                    if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+                    self:gearProtectEvent("检测到手动 WASD 输入，已停止装备导航",6,false)
+                else
+                    local targetPos,arriveRange,label=nil,7,""
+                    if st.travel=="insurance" then
+                        local _,_,_,kp=self:gearProtectFindKeeper(root.Position)
+                        targetPos=kp
+                        arriveRange=math.max(4,math.min(7,self:gearProtectShopRange()-3))
+                        label="保险商人"
+                    else
+                        local info=self:gearProtectGroundMissingInfo(root.Position,10)
+                        if info and info.nearestPos and next(st.missing)~=nil then
+                            targetPos=info.nearestPos;label="掉落装备"
+                        elseif st.deathPos and type(st.deathPos)=="table" then
+                            targetPos=st.deathPos;label="死亡地点"
+                        end
+                    end
+                    if not targetPos then
+                        st.travel=nil
+                        if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+                        self:gearProtectEvent("未找到对应目标位置，无法自动导航",6,true)
+                    else
+                        local d=gpDist(targetPos,root.Position)
+                        if d<=arriveRange then
+                            st.travel=nil
+                            if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+                            self:gearProtectEvent("已到达"..label.."旁"..(self.settings.gearProtect and "，继续执行装备保护" or "（装备保护总开关未开，可点立即投保）"),8,true)
+                        else
+                            self:gearProtectSetStatus("导航中：前往"..label.."（剩余 "..math.floor(d).." 格，按 WASD 停止）")
+                            if now>=(st.navNextAt or 0) then
+                                st.navNextAt=now+0.75
+                                if type(self.navigate)=="function" then pcall(self.navigate,self,targetPos,math.max(3,arriveRange-1),true) end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if not self.settings.gearProtect then
+            self:stopGearProtection(true)
+            if not st.travel and not st.insChainActive and not st.vaultChainActive and not st.netBusy then
+                if st.eventText and now<st.eventUntil then
+                    self:gearProtectSetStatus(st.eventText)
+                else
+                    self:gearProtectSetStatus("未开启（可用下方手动按钮投保/领理赔/存取仓库/自动导航）")
+                end
+            end
+            return
+        end
+        st.active=true
+        local character,humanoid,root,alive=self:gearProtectRootState()
+        if character~=st.lastChar then
+            st.lastChar=character
+            st.spawnAt=now
+            st.wasAlive=false
+            st.equipAttempts=0
+            st.wearAttempts={}
+            st.equipNextAt=0
+            st.wearNextAt=0
+            st.equipUserOverride=false
+            st.lastObservedEq=nil
+            st.cancelSeq=st.cancelSeq+1
+        end
+
+        local inv=self:module("Inventory")
+        local rawSlots,_,nonEmpty=self:gearProtectRawSlots()
+        local eqNow=self:gearProtectEquippedId()
+
+        if alive then
+            if st.wasAlive==false then
+                st.spawnAt=now
+                if st.frozenDeath and type(st.frozenDeath.counts)=="table" and st.liveEverSnapped then
+                    local curCounts={}
+                    for _,id in ipairs(nonEmpty) do curCounts[id]=(curCounts[id] or 0)+1 end
+                    local missing={}
+                    local ir=gpMod(self,"InventoryRules")
+                    local deathCounts=gpShallowMap(st.frozenDeath.counts)
+                    for id,want in pairs(deathCounts) do
+                        local have=curCounts[id] or 0
+                        local ignore=math.min(have,tonumber(st.intentionalStored[id]) or 0)
+                        local lack=math.max(0,want-have-ignore)
+                        if lack>0 then
+                            local skipMissing=false
+                            if ir and type(ir.GetItem)=="function" then
+                                local ok,item=pcall(ir.GetItem,id)
+                                if ok and type(item)=="table" and (item.Kept==true or item.Starter==true or item.Role==true or item.Session==true) then skipMissing=true end
+                            end
+                            if not skipMissing then missing[id]=lack end
+                        end
+                    end
+                    st.missing=missing
+                    st.recoveredDone={}
+                    st.deathSnapshotCounts=deathCounts
+                    st.deathPos=st.frozenDeath.pos
+                    st.hadDeath=true
+                    st.recoverWorn=gpShallowMap(st.frozenDeath.worn)
+                    st.recoverEquipped=st.frozenDeath.equipped
+                end
+                st.equipUserOverride=false
+                st.equipAttempts=0
+                st.wearAttempts={}
+                st.wasAlive=true
+            end
+            if eqNow~=st.lastObservedEq then
+                if st.lastObservedEq~=nil and not st.autoEquipping and (now-st.spawnAt)>3 and eqNow~=st.recoverEquipped then
+                    st.equipUserOverride=true
+                end
+                st.lastObservedEq=eqNow
+            end
+            if now>=(st.nextSnapAt or 0) then
+                st.nextSnapAt=now+0.5
+                if type(rawSlots)=="table" then
+                    local worn={}
+                    for _,attr in ipairs({"Vest","Helmet","Bag"}) do worn[attr]=gpAttr(character,attr) end
+                    local counts={}
+                    for _,id in ipairs(nonEmpty) do counts[id]=(counts[id] or 0)+1 end
+                    st.liveSnap={counts=counts,worn=worn,equipped=eqNow,pos=root.Position,at=now}
+                    st.frozenDeath=st.liveSnap
+                    st.liveEverSnapped=true
+                    if next(st.missing)~=nil and type(st.deathSnapshotCounts)=="table" then
+                        local curCounts={}
+                        for _,id in ipairs(nonEmpty) do curCounts[id]=(curCounts[id] or 0)+1 end
+                        for id in pairs(st.missing) do
+                            if st.recoveredDone[id] then
+                                st.missing[id]=nil
+                            else
+                                local want=tonumber(st.deathSnapshotCounts[id]) or 0
+                                local remain=math.max(0,want-(curCounts[id] or 0))
+                                if remain<=0 then st.missing[id]=nil;st.recoveredDone[id]=true else st.missing[id]=remain end
+                            end
+                        end
+                    end
+                end
+            end
+
+            if (self.settings.gearProtectInsure or self.settings.gearProtectCollect) and now>=(st.nextInsureCheckAt or 0) and not st.insChainActive and not st.netBusy then
+                st.nextInsureCheckAt=now+2.0
+                self:gearProtectRunInsurance(false)
+            end
+
+            if self.settings.gearProtectPickup and next(st.missing)~=nil then
+                if not st.netBusy and now>=(st.nextPickupAt or 0) then
+                    local info=self:gearProtectGroundMissingInfo(root.Position,10)
+                    st.groundInfo=info
+                    if info and info.pickup and info.pickupId then
+                        local targetModel=info.pickup
+                        st.nextPickupAt=now+0.9
+                        self:gearProtectRequest("pickup","Inventory",{Action="PickUp",Gun=targetModel},{gap=0.8},function(r,res,ok)
+                            local s2=r:gearProtectState()
+                            s2.nextPickupAt=r:gearProtectNow()+(ok and 0.4 or 3)
+                        end)
+                    end
+                elseif now-(st.nextPickupScanAt or 0)>1.5 then
+                    st.nextPickupScanAt=now
+                    st.groundInfo=self:gearProtectGroundMissingInfo(root.Position,10)
+                end
+            end
+
+            if self.settings.gearProtectReequip and st.hadDeath and st.recoverWorn and inv and inv.Wear and type(inv.Wear.Fire)=="function" and (now-st.spawnAt)>=2.0 and now>=(st.wearNextAt or 0) and not st.localBusy.wear then
+                for _,kind in ipairs({"Vest","Helmet","Bag"}) do
+                    local targetId=st.recoverWorn[kind]
+                    if type(targetId)=="string" and targetId~="" and gpAttr(character,kind)~=targetId and table.find(nonEmpty,targetId) and (st.wearAttempts[kind] or 0)<4 then
+                        st.wearAttempts[kind]=(st.wearAttempts[kind] or 0)+1
+                        st.wearNextAt=now+2.2
+                        st.localBusy.wear=true
+                        task.spawn(function()
+                            local co=coroutine.running()
+                            if co and self.nativeTasks then self.nativeTasks[co]=true end
+                            pcall(function() inv.Wear:Fire(targetId) end)
+                            if co and self.nativeTasks then self.nativeTasks[co]=nil end
+                            st.localBusy.wear=false
+                        end)
+                        break
+                    end
+                end
+            end
+            if self.settings.gearProtectReequip and st.hadDeath and type(st.recoverEquipped)=="string" and st.recoverEquipped~="" and not st.equipUserOverride and (now-st.spawnAt)>=2.5 and st.equipAttempts<4 and now>=(st.equipNextAt or 0) and inv and type(inv.ToggleEquip)=="function" and not st.localBusy.equip then
+                if eqNow~=st.recoverEquipped then
+                    local slotIdx=nil
+                    for i,v in ipairs(rawSlots) do if v==st.recoverEquipped then slotIdx=i;break end end
+                    local ir=gpMod(self,"InventoryRules")
+                    local canHold=true
+                    if slotIdx and ir and type(ir.CanHold)=="function" then local ok,ch=pcall(ir.CanHold,character,st.recoverEquipped);if ok and ch==false then canHold=false end end
+                    if slotIdx and canHold then
+                        local targetSlot=slotIdx
+                        st.equipAttempts=st.equipAttempts+1
+                        st.equipNextAt=now+3.0
+                        st.localBusy.equip=true
+                        st.autoEquipping=true
+                        task.spawn(function()
+                            local co=coroutine.running()
+                            if co and self.nativeTasks then self.nativeTasks[co]=true end
+                            pcall(inv.ToggleEquip,targetSlot)
+                            if co and self.nativeTasks then self.nativeTasks[co]=nil end
+                            st.autoEquipping=false
+                            st.localBusy.equip=false
+                        end)
+                    end
+                end
+            end
+
+            if self.settings.gearProtectVaultAuto and now>=(st.vaultNextAt or 0) and not st.vaultChainActive and not st.netBusy then
+                self:gearProtectRunVault("store",false)
+            end
+
+            if not st.insChainActive and not st.travel and now>=st.eventUntil then
+                local cover=self:gearProtectCoverState()
+                local carried=self:gearProtectCarriedIds()
+                local insuredN=0
+                for _,id in ipairs(carried) do if cover.Items[id] then insuredN+=1 end end
+                local claimsN=#cover.Claims
+                local missN=0
+                for _,n in pairs(st.missing) do if type(n)=="number" and n>0 then missN+=n end end
+                local text="保护中 · 身上已保 "..insuredN.." 件"
+                if claimsN>0 then text=text.." · 待领理赔 "..claimsN.." 件" end
+                if missN>0 then text=text.." · 待找回掉落 "..missN.." 件" end
+                if claimsN==0 and insuredN==0 and missN==0 then text="保护中 · 正在监测背包与投保状态" end
+                self:gearProtectSetStatus(text)
+            end
+        else
+            if st.wasAlive then
+                st.wasAlive=false
+                st.deathPos=root and root.Position or (st.liveSnap and st.liveSnap.pos)
+                st.cancelSeq=st.cancelSeq+1
+                st.insChainToken=st.insChainToken+1
+                st.insChainActive=false
+                st.vaultChainToken=st.vaultChainToken+1
+                st.vaultChainActive=false
+                self:gearProtectCloseBrowse()
+            end
+            if now>=st.eventUntil or not st.eventText then
+                self:gearProtectSetStatus("死亡保护已介入 · 保险理赔待领 / 掉落快照已保存，复活后自动执行恢复")
+            end
+        end
+    end
+    function R:stopGearProtection(fromAutoLoop)
+        local st=self.gearProtectData
+        local autoOnly=(fromAutoLoop==true)
+        if st then
+            if not autoOnly or not st.insChainManual then
+                st.insChainToken=(st.insChainToken or 0)+1
+                st.insChainActive=false
+                st.insChainManual=false
+            end
+            if not autoOnly or not st.vaultChainManual then
+                st.vaultChainToken=(st.vaultChainToken or 0)+1
+                st.vaultChainActive=false
+                st.vaultChainManual=false
+            end
+            if not autoOnly then
+                st.active=false
+                st.localBusy={}
+                st.autoEquipping=false
+                st.travel=nil
+                if type(self.stopNavigation)=="function" then pcall(self.stopNavigation,self) end
+            end
+            st.nextInsureCheckAt=0
+            st.insureCooldownUntil=0
+        end
+        if not autoOnly or not st or not st.browseShop or not st.insChainManual then
+            self:gearProtectCloseBrowse()
+        end
+        if not autoOnly then self.gearProtectStatusText="已关闭 · 可用下方手动按钮投保/领理赔/存取仓库" end
+    end
+    R.values=R.values or {}
+    R.values.gearProtectRangeMode=R.values.gearProtectRangeMode or {"靠近 NPC/仓库才发","尝试远程请求"}
+    local priorGearSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorGearSetting then priorGearSetting(self,name,value) end
+        if name=="gearProtect" and not value then self:stopGearProtection(false) end
+    end
+    R:every("automation/gearProtect",0.25,function()
+        R:gearProtectTick()
+    end,{"gearProtect"})
 end
 
 end)()
@@ -14686,7 +15914,7 @@ return function(R, MakeLibrary, InstallStatus)
     end
     local function toggle(box,key,label)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
-        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot") and type(object.AddKeyPicker)=="function" then
+        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot" or key=="gearProtect") and type(object.AddKeyPicker)=="function" then
             local picker=object:AddKeyPicker("P832_"..key.."Key",{
                 Default=(key=="trigger") and "Q" or "None",
                 Mode="Toggle",
@@ -14979,6 +16207,29 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"清空巡逻路线",function()R:clearRoute()end)
     local jobLabel=right:AddLabel("尚未启动",true)
     right:AddLabel("手动按 WASD 暂停导航；菜单、输入、失焦和死亡时暂停操作。",true)
+    left=tabs["自动化"]:AddLeftGroupbox("装备找回与家庭仓库")
+    toggle(left,"gearProtectPickup","自动捡回死亡掉落的自身装备")
+    toggle(left,"gearProtectVaultAuto","自家仓库旁自动存非手持装备")
+    button(left,"立即投保 / 领取理赔",function()R:gearProtectManualInsure()end)
+    button(left,"自动走到保险商人（再按一次停止）",function()R:gearProtectToggleTravel("insurance")end)
+    button(left,"去捡掉落装备 / 回死亡点（自动走）",function()R:gearProtectToggleTravel("drop")end)
+    button(left,"立即存可存装备进自家仓库",function()R:gearProtectManualVault("store")end)
+    button(left,"立即从自家仓库取回装备",function()R:gearProtectManualVault("take")end)
+    left:AddLabel("规则说明：死亡掉落由服务器判定，本地改属性挡不住服务器掉装。本功能叠加游戏原生 4 层机制尽量保住：①原生保险投保（Platinum 档死亡直接留身上；低档死后进理赔区自动领回）②自家房产仓库（存进去绝不掉，人在仓库旁才生效）③死亡前快照 + 地上掉落自动拾回 ④重生后自动重穿甲/头/包、拿回原枪（你手动切枪后立即停手不抢控制）。",true)
+    left:AddLabel("服务端硬性限制：Mythic 神话装备（如 Supe Slayer）禁止投保且不可存仓库；Session/职业/初始/套装物品不可投保；保额上限分档位 Basic $4000 / Silver $10000 / Gold $25000 / Platinum $40000，理赔格上限 20；保费约为估值 20% 扣现金/银行余额；战斗中（CombatTag）禁止投保与领理赔；掉在地上被他人先捡走的装备无法追回。手动按钮均支持总开关关闭时单独使用。",true)
+    right=tabs["自动化"]:AddRightGroupbox("装备保护（防死亡掉落）")
+    toggle(right,"gearProtect","装备保护（死亡保装备）")
+    toggle(right,"gearProtectInsure","自动投保可保装备（原生保险）")
+    slider(right,"gearProtectBudget","单次投保预算上限（$）",0,100000,0)
+    dropdown(right,"gearProtectRangeMode","保险/仓库请求范围",{"靠近 NPC/仓库才发","尝试远程请求"})
+    toggle(right,"gearProtectCollect","自动领取保险理赔装备")
+    toggle(right,"gearProtectReequip","重生后自动重穿护甲/拿回原枪")
+    local gearProtectLabel=right:AddLabel("装备保护未开启",true)
+    local lastGearProtectText="装备保护未开启"
+    R:every("UI/gearProtect",0.2,function()
+        local text=tostring(R.gearProtectStatusText or "未开启")
+        if text~=lastGearProtectText then lastGearProtectText=text;pcall(function() gearProtectLabel:SetText(text) end) end
+    end)
     left=tabs["动画"]:AddLeftGroupbox("动画播放器（本机角色）")
     dropdown(left,"animationName","选择动画",R.animationNames or {"Locomotion/Roblox/Wave"})
     toggle(left,"animationLoop","循环播放")
@@ -15105,7 +16356,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.18-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.19-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -15114,7 +16365,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
-            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,
+            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
@@ -15152,7 +16403,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         CuffsRules="Gameplay/Weapons/Cuffs",CuffsClient="Client/Cuffs",
         CloakRules="Gameplay/Combat/Cloak",Powers="Gameplay/Character/Powers",TestFlags="Gameplay/Character/TestFlags",
         ThrowRules="Gameplay/Weapons/Throwables",Properties="Gameplay/World/Properties",
-        InventoryRules="Gameplay/Inventory",
+        InventoryRules="Gameplay/Inventory",InsuranceRules="Gameplay/World/Insurance",StorageRules="Gameplay/World/Properties/Storage",PropertiesClient="Client/Properties",ShopsRules="Gameplay/World/Shops",DeathState="Client/CharacterHandler/DeathState",
         Markers="Client/Markers",RigDial="Client/Rig/Dial",
         RaidCut="Client/Raids/Cut",RaidTools="Client/Raids/Tools",CutRules="Gameplay/World/Properties/Cut",Localization="Utility/Localization"}
     R.paths=paths
@@ -15331,18 +16582,18 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"}
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"}
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","wheelHeight","waterDrive"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
