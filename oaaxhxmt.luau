@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.19-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.20-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -12199,10 +12199,16 @@ return function(R)
         if ok then return v end
         return nil
     end
+    local function gpVecXYZ(v)
+        if v==nil then return nil end
+        local ok,x,y,z=pcall(function() return tonumber(v.X),tonumber(v.Y),tonumber(v.Z) end)
+        if ok and x and y and z then return x,y,z end
+        return nil
+    end
     local function gpDist(a,b)
-        if type(a)~="table" or type(b)~="table" then return math.huge end
-        local ax,ay,az=tonumber(a.X) or 0,tonumber(a.Y) or 0,tonumber(a.Z) or 0
-        local bx,by,bz=tonumber(b.X) or 0,tonumber(b.Y) or 0,tonumber(b.Z) or 0
+        local ax,ay,az=gpVecXYZ(a)
+        local bx,by,bz=gpVecXYZ(b)
+        if not (ax and bx) then return math.huge end
         local dx,dy,dz=ax-bx,ay-by,az-bz
         return math.sqrt(dx*dx+dy*dy+dz*dz)
     end
@@ -12261,14 +12267,14 @@ return function(R)
     function R:gearProtectInstancePos(instance)
         if instance==nil then return nil end
         local okP,p=pcall(function() return instance.Position end)
-        if okP and type(p)=="table" and tonumber(p.X) then return p end
+        if okP and gpVecXYZ(p)~=nil then return p end
         local okM,mp=pcall(function()
             if type(instance.IsA)=="function" and instance:IsA("BasePart") then return instance.Position end
             local part=instance.PrimaryPart or instance:FindFirstChild("HumanoidRootPart") or instance:FindFirstChild("Root")
             if part and part.Position then return part.Position end
             return instance:GetPivot().Position
         end)
-        if okM and type(mp)=="table" and tonumber(mp.X) then return mp end
+        if okM and gpVecXYZ(mp)~=nil then return mp end
         return nil
     end
     function R:gearProtectRootState()
@@ -13413,6 +13419,581 @@ return function(R)
     R:every("automation/gearProtect",0.25,function()
         R:gearProtectTick()
     end,{"gearProtect"})
+
+    -- Shop talk packets (StashAll / Quote / RefillAll / Repair).
+    -- Verified from native Client/Trade and capture remote_011102_2189calls.ohdump:
+    --   Network:Send("Shops", {Action="StashAll", Shop=shopId}, true) -> {Ok=true, Left=remainingStacks}
+    --   Network:Send("Shops", {Action="Quote", Shop=shopId}, true) -> {Count=..., Price=...}
+    --   Network:Send("Shops", {Action="RefillAll", Shop=shopId}, true) -> {Ok=true, Paid=...}
+    --   Network:Send("Shops", {Action="Repair", Shop=shopId, Item=vestId}, true) -> {Ok=true, Paid=...}
+    -- None of these four open a Browse session in native code; failures carry Reason or Why.
+    local SHOPTOOL_GAP=1.2
+    local function shopToolReason(self,res)
+        if type(res)=="table" then
+            local raw=res.Reason or res.Why
+            if type(raw)=="string" and raw~="" then
+                local loc=gpMod(self,"Localization")
+                if loc and type(loc.Match)=="function" then
+                    local okLoc,txt=pcall(loc.Match,raw)
+                    if okLoc and type(txt)=="string" and txt~="" then return txt end
+                end
+                local map={["Fighting"]="战斗中冷却",["Too far"]="距离太远",["Wrong store."]="商店类型不对"}
+                return map[raw] or raw
+            end
+        elseif res==false then
+            return "服务器未在时限内响应（可能超距或被限流）"
+        elseif type(res)=="string" and res~="" then
+            return res
+        end
+        return "请求未通过"
+    end
+    function R:shopToolNow()
+        if type(self.shopToolClock)=="function" then
+            local ok,v=pcall(self.shopToolClock)
+            if ok and type(v)=="number" then return v end
+        end
+        return os.clock()
+    end
+    function R:shopToolState()
+        if not self.shopToolData then
+            self.shopToolData={
+                netBusy=false,netToken=0,netStartAt=0,nextNetAt=0,cancelSeq=0,
+                chainActive=false,chainManual=false,chainToken=0,chainStartAt=0,chainKind=nil,pendingStep=nil,
+                backoff={stash=0,supply=0},cooldown={stash=0,supply=0,refill=0,items={}},
+                eventText=nil,eventUntil=0,
+            }
+        end
+        return self.shopToolData
+    end
+    function R:shopToolSetStatus(text)
+        self.shopToolStatusText=tostring(text or "")
+    end
+    function R:shopToolEvent(text,duration,notifyUser)
+        local st=self:shopToolState()
+        st.eventText=tostring(text or "")
+        st.eventUntil=self:shopToolNow()+(duration or 12)
+        self:shopToolSetStatus(st.eventText)
+        if notifyUser then
+            if type(self.notify)=="function" then pcall(self.notify,self,st.eventText)
+            elseif self.library and type(self.library.Notify)=="function" then pcall(self.library.Notify,self.library,st.eventText,4) end
+        end
+    end
+    function R:shopToolRange()
+        return tonumber(self.settings.shopToolRange) or 10
+    end
+    function R:shopToolBudget()
+        return tonumber(self.settings.shopToolBudget) or 10000
+    end
+    function R:shopToolIsSmith(shopId)
+        local sr=gpMod(self,"ShopsRules")
+        if sr and type(sr.IsSmith)=="function" and type(shopId)=="string" then
+            local ok,v=pcall(sr.IsSmith,shopId)
+            if ok then return v==true end
+        end
+        return false
+    end
+    function R:shopToolFindShop(maxRange,requireSmith)
+        local _,_,root,alive=self:gearProtectRootState()
+        if not root then return nil,nil end
+        local rootPos=root.Position or root
+        local models,seen={},{}
+        local function addModel(m)
+            if m and not seen[m] then
+                local shopId=gpAttr(m,"Shop")
+                if type(shopId)=="string" and shopId~="" and gpAttr(m,"Dead")~=true and gpAttr(m,"Downed")~=true then
+                    seen[m]=true;models[#models+1]=m
+                end
+            end
+        end
+        local sr=gpMod(self,"ShopsRules")
+        local tag=(sr and type(sr.KEEPER_TAG)=="string") and sr.KEEPER_TAG or "ShopKeeper"
+        local col=self.Services.Collection
+        if col and type(col.GetTagged)=="function" then
+            local ok,list=pcall(function() return col:GetTagged(tag) end)
+            if ok and type(list)=="table" then for _,m in ipairs(list) do addModel(m) end end
+        end
+        if #models==0 then
+            local okSh,sh=pcall(function() return self.Services.Workspace:FindFirstChild("Shops") end)
+            if okSh and sh and type(sh.GetChildren)=="function" then
+                local okC,children=pcall(function() return sh:GetChildren() end)
+                if okC and type(children)=="table" then for _,m in ipairs(children) do addModel(m) end end
+            end
+        end
+        local best,nearest=nil,nil
+        for _,m in ipairs(models) do
+            local sid=gpAttr(m,"Shop")
+            if (not requireSmith) or self:shopToolIsSmith(sid) then
+                local pos=self:gearProtectInstancePos(m)
+                local d=pos and gpDist(pos,rootPos) or math.huge
+                if d<math.huge then
+                    local info={model=m,shopId=sid,dist=d}
+                    if not nearest or d<nearest.dist then nearest=info end
+                    if d<=maxRange and (not best or d<best.dist) then best=info end
+                end
+            end
+        end
+        return best,nearest
+    end
+    function R:shopToolCarriedLoot()
+        local ps=gpMod(self,"State")
+        if ps and type(ps.GetPath)=="function" then
+            local ok,loot=pcall(ps.GetPath,self.Player,"Progression",{"Loot"})
+            if ok and type(loot)=="table" and type(loot.Carried)=="table" then
+                if next(loot.Carried)==nil then return false,0 end
+                local n=0
+                for _,v in pairs(loot.Carried) do
+                    if type(v)=="number" then n=n+math.max(1,v) else n=n+1 end
+                end
+                return n>0,n
+            end
+        end
+        return nil,nil
+    end
+    function R:shopToolVestDefs()
+        local out={}
+        local vr=gpMod(self,"VestRules")
+        local vests=(vr and type(vr.VESTS)=="table") and vr.VESTS or nil
+        if vests then
+            for k,v in pairs(vests) do
+                if type(k)=="string" and type(v)=="table" and tonumber(v.Armor) then
+                    out[#out+1]={id=k,max=tonumber(v.Armor)}
+                end
+            end
+        end
+        if #out==0 then
+            local fallback={{"LightVest",200},{"ScrapVest",300},{"MediumVest",400},{"HeavyVest",700},{"QuartzVest",1000}}
+            for _,row in ipairs(fallback) do
+                local id,mx=row[1],row[2]
+                if vr and type(vr.Get)=="function" then
+                    local ok,def=pcall(vr.Get,id)
+                    if ok and type(def)=="table" and tonumber(def.Armor) then mx=tonumber(def.Armor)
+                    elseif ok and def==nil then mx=nil end
+                end
+                if mx then out[#out+1]={id=id,max=mx} end
+            end
+        end
+        table.sort(out,function(a,b) if a.max~=b.max then return a.max<b.max end return a.id<b.id end)
+        return out
+    end
+    function R:shopToolRepairCandidates(shopId,ignoreCooldown)
+        local out={}
+        if not self:shopToolIsSmith(shopId) then return out end
+        local st=self:shopToolState()
+        local now=self:shopToolNow()
+        local char=self.Player and self.Player.Character
+        local _,_,nonEmpty=self:gearProtectRawSlots()
+        local inBag={}
+        for _,id in ipairs(nonEmpty) do inBag[id]=true end
+        local vr=gpMod(self,"VestRules")
+        local sr=gpMod(self,"ShopsRules")
+        local attrFn=(vr and type(vr.ArmorAttribute)=="function") and function(id)
+            local ok,n=pcall(vr.ArmorAttribute,id)
+            if ok and type(n)=="string" then return n end
+            return "Armor_"..id
+        end or function(id) return "Armor_"..id end
+        local hasPriceFn=(sr and type(sr.RepairPrice)=="function")
+        for _,def in ipairs(self:shopToolVestDefs()) do
+            local id,mx=def.id,def.max
+            if ignoreCooldown or (tonumber(st.cooldown.items[id]) or 0)<=now then
+                local cur=nil
+                if char and gpAttr(char,"Vest")==id then
+                    cur=tonumber(gpAttr(char,"Armor"))
+                elseif inBag[id] then
+                    cur=tonumber(gpAttr(self.Player,attrFn(id)))
+                end
+                if cur and mx and mx>0 and cur<mx then
+                    local price=nil
+                    if hasPriceFn then
+                        local okP,p=pcall(sr.RepairPrice,id,mx-cur,mx)
+                        if okP and type(p)=="number" and p>0 then price=p end
+                    else
+                        price=math.max(50,math.ceil((mx-cur)/mx*2000))
+                    end
+                    if price then out[#out+1]={item=id,price=price,cur=cur,max=mx} end
+                end
+            end
+        end
+        table.sort(out,function(a,b) if a.price~=b.price then return a.price<b.price end return a.item<b.item end)
+        return out
+    end
+    function R:shopToolGearProtectBusy()
+        local gp=self.gearProtectData
+        if type(gp)=="table" then
+            return gp.netBusy==true or gp.insChainActive==true or gp.vaultChainActive==true
+        end
+        return false
+    end
+    function R:shopToolSend(payload,onDone)
+        local st=self:shopToolState()
+        if not self.running or st.netBusy then return false end
+        local network=gpMod(self,"Network")
+        if not network or type(network.Send)~="function" then return false end
+        local now=self:shopToolNow()
+        st.netBusy=true;st.netToken=st.netToken+1
+        local myToken=st.netToken
+        local mySeq=st.cancelSeq
+        st.netStartAt=now
+        st.nextNetAt=now+SHOPTOOL_GAP
+        task.spawn(function()
+            local co=coroutine.running()
+            if co and self.nativeTasks then self.nativeTasks[co]=true end
+            local ok,res=pcall(function() return network:Send("Shops",payload,true) end)
+            if co and self.nativeTasks then self.nativeTasks[co]=nil end
+            local isCurrent=(st.netToken==myToken)
+            if isCurrent then st.netBusy=false end
+            if not isCurrent or not self.running or st.cancelSeq~=mySeq then return end
+            if type(onDone)=="function" then
+                local okCb,err=pcall(onDone,self,res,ok)
+                if not okCb and type(self.issue)=="function" then pcall(self.issue,self,"shopTool",tostring(err)) end
+            end
+        end)
+        return true
+    end
+    function R:shopToolPump()
+        local st=self:shopToolState()
+        if not st.chainActive or type(st.pendingStep)~="function" then return end
+        if st.netBusy then return end
+        local now=self:shopToolNow()
+        if now<st.nextNetAt then return end
+        if not st.chainManual and self:shopToolGearProtectBusy() then return end
+        local fn=st.pendingStep
+        st.pendingStep=nil
+        local ok,err=pcall(fn)
+        if not ok then
+            local manual=st.chainManual
+            st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+            self:shopToolEvent("商店请求中断（"..tostring(err).."）",10,manual)
+        end
+    end
+    function R:shopToolRunStash(manual)
+        local st=self:shopToolState()
+        if st.chainActive or st.netBusy then
+            self:shopToolSetStatus("商店请求正在处理中，请稍候再点")
+            return false
+        end
+        local _,_,_,alive=self:gearProtectRootState()
+        if not alive then
+            if manual then self:shopToolEvent("角色当前未存活，未发送存包请求",8,true) end
+            return false
+        end
+        local now=self:shopToolNow()
+        if not manual then
+            if not self.settings.shopToolStash then return false end
+            if (st.backoff.stash or 0)>now or (st.cooldown.stash or 0)>now then return false end
+            local canCounter=select(1,self:gearProtectAbleToCounter())
+            if not canCounter then
+                self:shopToolSetStatus("战斗/被铐/倒地状态，自动存包暂不执行")
+                return false
+            end
+            local hasLoot,count=self:shopToolCarriedLoot()
+            if not hasLoot then
+                self:shopToolSetStatus(hasLoot==false and "身上暂无携带战利品 · 自动存包待命" or "携带战利品状态未就绪 · 自动存包待命")
+                return false
+            end
+        end
+        local range=self:shopToolRange()
+        local shop,nearest=self:shopToolFindShop(range,false)
+        if not shop then
+            if manual then
+                local detail=nearest and string.format("；最近店主 %s 距离 %.1f 格",nearest.shopId,nearest.dist) or "；未找到有效店主模型"
+                self:shopToolEvent(string.format("不在商店距离内（上限 %d 格%s），未发包",range,detail),10,true)
+            else
+                self:shopToolSetStatus(string.format("附近有战利品但未靠近商店（自动存包范围 %d 格）",range))
+            end
+            return false
+        end
+        local token=st.chainToken+1
+        local seq=st.cancelSeq
+        st.chainToken=token;st.chainActive=true;st.chainManual=manual;st.chainKind="stash";st.chainStartAt=now
+        local shopId=shop.shopId
+        st.pendingStep=function()
+            if not self.running or st.cancelSeq~=seq or st.chainToken~=token then return end
+            if not manual and not self.settings.shopToolStash then st.chainActive=false;return end
+            local sent=self:shopToolSend({Action="StashAll",Shop=shopId},function(self,res,ok)
+                if not self.running or st.cancelSeq~=seq or st.chainToken~=token then return end
+                st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+                local doneAt=self:shopToolNow()
+                if ok and type(res)=="table" and res.Ok==true then
+                    local left=tonumber(res.Left)
+                    local msg
+                    if left and left>0 then
+                        msg=string.format("部分战利品已存入仓库，剩 %d 堆未存（仓库已满） [%s]",math.floor(left),shopId)
+                        st.cooldown.stash=doneAt+25
+                    else
+                        msg=string.format("携带战利品已存入个人仓库（死亡不掉落） [%s]",shopId)
+                        st.cooldown.stash=doneAt+3
+                    end
+                    self:shopToolEvent(msg,10,true)
+                else
+                    st.backoff.stash=doneAt+25
+                    self:shopToolEvent(string.format("存包未完成（%s），25 秒后再自动尝试",shopToolReason(self,res)),12,manual)
+                end
+            end)
+            if not sent then
+                st.chainActive=false;st.chainKind=nil
+                self:shopToolEvent("网络通道暂忙，存包未发送，请稍后再试",8,manual)
+            end
+        end
+        self:shopToolPump()
+        return true
+    end
+    function R:shopToolRunSupply(manual,wantRefill,wantRepair)
+        local st=self:shopToolState()
+        if st.chainActive or st.netBusy then
+            self:shopToolSetStatus("商店请求正在处理中，请稍候再点")
+            return false
+        end
+        local _,_,_,alive=self:gearProtectRootState()
+        if not alive then
+            if manual then self:shopToolEvent("角色当前未存活，未发送补给请求",8,true) end
+            return false
+        end
+        wantRefill=(wantRefill~=false)
+        wantRepair=(wantRepair~=false)
+        if not wantRefill and not wantRepair then
+            if manual then self:shopToolEvent("补弹与修甲子开关均未开启",8,true) end
+            return false
+        end
+        local now=self:shopToolNow()
+        local range=self:shopToolRange()
+        if not manual then
+            if not self.settings.shopToolSupply then return false end
+            if (st.backoff.supply or 0)>now or (st.cooldown.supply or 0)>now then return false end
+            local canCounter=select(1,self:gearProtectAbleToCounter())
+            if not canCounter then
+                self:shopToolSetStatus("战斗/被铐/倒地状态，自动补给暂不执行")
+                return false
+            end
+        end
+        local shop,nearest=self:shopToolFindShop(range,true)
+        if not shop then
+            if manual then
+                local detail=nearest and string.format("；最近武器商 %s 距离 %.1f 格",nearest.shopId,nearest.dist) or "；附近未找到武器商（需 Dealer 类商店）"
+                self:shopToolEvent(string.format("不在武器商距离内（上限 %d 格%s），未发包",range,detail),10,true)
+            else
+                self:shopToolSetStatus(string.format("未在武器商范围内（自动补给距离 %d 格）",range))
+            end
+            return false
+        end
+        local budget=self:shopToolBudget()
+        if not manual then
+            local cands=self:shopToolRepairCandidates(shop.shopId,false)
+            local anyAffordable=false
+            for _,c in ipairs(cands) do if c.price<=budget then anyAffordable=true;break end end
+            local refillDue=wantRefill and (st.cooldown.refill or 0)<=now
+            if not anyAffordable and not refillDue then
+                self:shopToolSetStatus(string.format("当前无预算内可修护甲且补弹冷却中 · %s（%.1f 格）",shop.shopId,shop.dist))
+                return false
+            end
+        else
+            st.cooldown.items={}
+        end
+        local token=st.chainToken+1
+        local seq=st.cancelSeq
+        st.chainToken=token;st.chainActive=true;st.chainManual=manual;st.chainKind="supply";st.chainStartAt=now
+        local shopId=shop.shopId
+        local spent=0
+        local notes={}
+        local startRepairStep,startRefillStep
+        local function validChain()
+            if not self.running or st.cancelSeq~=seq or st.chainToken~=token or not st.chainActive then return false end
+            if not manual and not self.settings.shopToolSupply then return false end
+            return true
+        end
+        local function shopStillNear()
+            local pos=self:gearProtectInstancePos(shop.model)
+            local _,_,root=self:gearProtectRootState()
+            local rp=root and (root.Position or root)
+            if not pos or not rp then return false end
+            return gpDist(pos,rp)<=range+2
+        end
+        local function finishSupply(text,notifyUser,delay)
+            if st.chainToken~=token then return end
+            st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+            st.cooldown.supply=self:shopToolNow()+(delay or (manual and 3 or 10))
+            self:shopToolEvent(text,delay and math.min(15,math.max(8,delay)) or 10,notifyUser==true)
+        end
+        local function refuseAndStop(prefix,label,res)
+            st.backoff.supply=self:shopToolNow()+25
+            local body=(#notes>0 and (table.concat(notes,"；").."｜") or "")..(prefix or "")
+            body=body..label.."被服务器拒绝（"..shopToolReason(self,res).."），25 秒后重试"
+            st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+            st.cooldown.supply=self:shopToolNow()+25
+            self:shopToolEvent(body,15,manual)
+        end
+        local function goRepairs()
+            st.pendingStep=startRepairStep
+            self:shopToolPump()
+        end
+        local priceHolder={amount=0}
+        local function goRefillNow()
+            st.pendingStep=function()
+                if not validChain() then return end
+                local sentRefill=self:shopToolSend({Action="RefillAll",Shop=shopId},function(self,r2,ok2)
+                    if not validChain() then return end
+                    local at2=self:shopToolNow()
+                    if ok2 and type(r2)=="table" and r2.Ok==true then
+                        local paid=tonumber(r2.Paid) or priceHolder.amount
+                        spent=spent+paid
+                        st.cooldown.refill=at2+8
+                        notes[#notes+1]=string.format("弹药已补满（$%d）",math.floor(paid+0.5))
+                        goRepairs()
+                    else
+                        refuseAndStop("","补弹",r2)
+                    end
+                end)
+                if not sentRefill then refuseAndStop("","补弹",false) end
+            end
+            self:shopToolPump()
+        end
+        startRepairStep=function()
+            if not validChain() then return end
+            local wantNow=manual and wantRepair or (wantRepair and self.settings.shopToolDoRepair~=false)
+            if not wantNow then
+                finishSupply(#notes>0 and (table.concat(notes,"；")..string.format("（本次花费 $%d）",math.floor(spent+0.5))) or string.format("当前无需补弹或修甲 [%s]",shopId),manual or #notes>0,manual and 3 or 10)
+                return
+            end
+            local remain=budget-spent
+            local cands=self:shopToolRepairCandidates(shopId,false)
+            local picked=nil
+            for _,c in ipairs(cands) do if c.price<=remain then picked=c;break end end
+            if not picked then
+                local msg
+                if #notes>0 then
+                    msg=table.concat(notes,"；")..string.format("（本次花费 $%d）",math.floor(spent+0.5))
+                    if #cands>0 then msg=msg.."；部分护甲超单次预算未修" end
+                elseif #cands>0 then
+                    msg="有护甲破损但修复价超单次预算（可调高预算滑块）"
+                else
+                    msg=string.format("当前无需补弹或修甲 [%s]",shopId)
+                end
+                finishSupply(msg,manual or #notes>0 or #cands>0,manual and 3 or 10)
+                return
+            end
+            if not shopStillNear() then
+                local prefix=(#notes>0 and (table.concat(notes,"；").."｜")) or ""
+                finishSupply(prefix.."中途离开商店范围，已停止后续补给",manual,6)
+                return
+            end
+            local sent=self:shopToolSend({Action="Repair",Shop=shopId,Item=picked.item},function(self,res,ok)
+                if not validChain() then return end
+                local doneAt=self:shopToolNow()
+                if ok and type(res)=="table" and res.Ok==true then
+                    local paid=tonumber(res.Paid) or picked.price
+                    spent=spent+paid
+                    st.cooldown.items[picked.item]=doneAt+12
+                    notes[#notes+1]=string.format("修好 %s（$%d）",picked.item,math.floor(paid+0.5))
+                    goRepairs()
+                else
+                    refuseAndStop("","修甲",res)
+                end
+            end)
+            if not sent then
+                refuseAndStop("","修甲",false)
+            end
+        end
+        startRefillStep=function()
+            if not validChain() then return end
+            local allowRefill=manual and wantRefill or (wantRefill and self.settings.shopToolDoRefill~=false)
+            if not allowRefill then goRepairs();return end
+            local sent=self:shopToolSend({Action="Quote",Shop=shopId},function(self,res,ok)
+                if not validChain() then return end
+                local doneAt=self:shopToolNow()
+                if ok and type(res)=="table" then
+                    local count=tonumber(res.Count) or 0
+                    local price=tonumber(res.Price) or 0
+                    if count>0 and price>0 then
+                        if price>budget then
+                            st.cooldown.refill=doneAt+20
+                            notes[#notes+1]=string.format("补弹报价 $%d 超单次预算",math.floor(price+0.5))
+                            goRepairs()
+                            return
+                        end
+                        local cash=self:gearProtectCashBank()
+                        if type(cash)=="number" and cash<price then
+                            st.cooldown.refill=doneAt+20
+                            notes[#notes+1]=string.format("现金 $%d 不足补弹（需 $%d）",math.floor(cash+0.5),math.floor(price+0.5))
+                            goRepairs()
+                            return
+                        end
+                        priceHolder.amount=price
+                        goRefillNow()
+                        return
+                    else
+                        st.cooldown.refill=doneAt+15
+                        if manual then notes[#notes+1]="弹药已充足（Quote Count=0）" end
+                        goRepairs()
+                        return
+                    end
+                end
+                refuseAndStop("","弹药报价查询",res)
+            end)
+            if not sent then refuseAndStop("","弹药报价查询",false) end
+        end
+        st.pendingStep=startRefillStep
+        self:shopToolPump()
+        return true
+    end
+    function R:shopToolManualStash()
+        return self:shopToolRunStash(true)
+    end
+    function R:shopToolManualSupply()
+        return self:shopToolRunSupply(true,true,true)
+    end
+    function R:shopToolTick()
+        local st=self:shopToolState()
+        local now=self:shopToolNow()
+        if st.netBusy and now-(st.netStartAt or 0)>25 then
+            st.netBusy=false;st.netToken=st.netToken+1
+            if st.chainActive then
+                st.chainToken=st.chainToken+1;st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+                st.backoff.supply=now+20;st.backoff.stash=now+20
+                self:shopToolSetStatus("商店请求超时未回，已重置通道，20 秒后重试")
+            end
+        end
+        if st.chainActive and (now-(st.chainStartAt or now))>45 then
+            st.chainToken=st.chainToken+1;st.chainActive=false;st.pendingStep=nil;st.chainKind=nil
+            self:shopToolSetStatus("商店操作长时间未完成，已自动取消后续步骤")
+        end
+        self:shopToolPump()
+        if st.chainActive or st.netBusy or type(st.pendingStep)=="function" then return end
+        if not self.settings.shopToolStash and not self.settings.shopToolSupply then return end
+        if self.settings.shopToolStash and (st.backoff.stash or 0)<=now and (st.cooldown.stash or 0)<=now then
+            local canCounter=select(1,self:gearProtectAbleToCounter())
+            local hasLoot=self:shopToolCarriedLoot()
+            if canCounter and hasLoot==true then
+                if self:shopToolRunStash(false) then return end
+            end
+        end
+        if self.settings.shopToolSupply and (st.backoff.supply or 0)<=now and (st.cooldown.supply or 0)<=now then
+            self:shopToolRunSupply(false,self.settings.shopToolDoRefill,self.settings.shopToolDoRepair)
+        end
+    end
+    function R:stopShopTool()
+        local st=self.shopToolData
+        if st then
+            st.cancelSeq=(st.cancelSeq or 0)+1
+            st.chainToken=(st.chainToken or 0)+1
+            st.netToken=(st.netToken or 0)+1
+            st.netBusy=false;st.chainActive=false;st.chainManual=false;st.chainKind=nil;st.pendingStep=nil
+        end
+        self.shopToolStatusText="已停止自动存包/补给 · 可直接点按钮手动执行"
+    end
+    local priorShopToolSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorShopToolSetting then priorShopToolSetting(self,name,value) end
+        if (name=="shopToolStash" or name=="shopToolSupply") and not value then
+            local st=self.shopToolData
+            if st and st.chainActive and not st.chainManual then
+                if (name=="shopToolStash" and st.chainKind=="stash") or (name=="shopToolSupply" and st.chainKind=="supply") or not self.settings.shopToolStash and not self.settings.shopToolSupply then
+                    st.cancelSeq=st.cancelSeq+1;st.chainToken=st.chainToken+1;st.chainActive=false;st.chainKind=nil;st.pendingStep=nil
+                end
+            end
+        end
+    end
+    R:every("automation/shopTool",0.25,function()
+        R:shopToolTick()
+    end,{"shopToolStash","shopToolSupply"})
 end
 
 end)()
@@ -15914,7 +16495,7 @@ return function(R, MakeLibrary, InstallStatus)
     end
     local function toggle(box,key,label)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
-        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot" or key=="gearProtect") and type(object.AddKeyPicker)=="function" then
+        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot" or key=="gearProtect" or key=="shopToolStash" or key=="shopToolSupply") and type(object.AddKeyPicker)=="function" then
             local picker=object:AddKeyPicker("P832_"..key.."Key",{
                 Default=(key=="trigger") and "Q" or "None",
                 Mode="Toggle",
@@ -16230,6 +16811,22 @@ return function(R, MakeLibrary, InstallStatus)
         local text=tostring(R.gearProtectStatusText or "未开启")
         if text~=lastGearProtectText then lastGearProtectText=text;pcall(function() gearProtectLabel:SetText(text) end) end
     end)
+    right=tabs["自动化"]:AddRightGroupbox("商店战利品存包与补给")
+    toggle(right,"shopToolStash","自动存战利品进仓库（StashAll）")
+    toggle(right,"shopToolSupply","自动商店补给（武器商补弹 + 修甲）")
+    toggle(right,"shopToolDoRefill","补给包含补满弹药（Quote → RefillAll）")
+    toggle(right,"shopToolDoRepair","补给包含修理护甲（Repair）")
+    slider(right,"shopToolRange","商店触发距离（格）",4,16,0)
+    slider(right,"shopToolBudget","单次补给预算上限（$）",500,50000,0)
+    button(right,"一键存战利品进仓库",function()R:shopToolManualStash()end)
+    button(right,"一键补满弹药 + 修甲",function()R:shopToolManualSupply()end)
+    local shopToolLabel=right:AddLabel("商店存包/补给未开启",true)
+    local lastShopToolText="商店存包/补给未开启"
+    R:every("UI/shopTool",0.25,function()
+        local text=tostring(R.shopToolStatusText or "未开启")
+        if text~=lastShopToolText then lastShopToolText=text;pcall(function() shopToolLabel:SetText(text) end) end
+    end)
+    right:AddLabel("走原生对话包 Network:Send（与抓包里的 StashAll/Quote/RefillAll/Repair 一致），不打开商店窗口。存进个人 Stash 的战利品死亡不掉落；仓库满会提示剩余未存堆数。补弹与修甲只在武器商（Dealer 类，如 DealerHood / DealerEast）距离内触发，补弹先 Quote 查价，预算与现金足够才扣款；修甲用原生 RepairPrice 核价并跳过满甲/刚修过的甲。两个自动开关支持快捷键且随配置保存，默认关闭；手动按钮不依赖自动开关可直接用。自动模式战斗中/被铐/倒地不发包。",true)
     left=tabs["动画"]:AddLeftGroupbox("动画播放器（本机角色）")
     dropdown(left,"animationName","选择动画",R.animationNames or {"Locomotion/Roblox/Wave"})
     toggle(left,"animationLoop","循环播放")
@@ -16356,7 +16953,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.19-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.20-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -16366,6 +16963,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",
+            shopToolStash=false,shopToolSupply=false,shopToolDoRefill=true,shopToolDoRepair=true,shopToolRange=10,shopToolBudget=10000,
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
@@ -16403,7 +17001,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         CuffsRules="Gameplay/Weapons/Cuffs",CuffsClient="Client/Cuffs",
         CloakRules="Gameplay/Combat/Cloak",Powers="Gameplay/Character/Powers",TestFlags="Gameplay/Character/TestFlags",
         ThrowRules="Gameplay/Weapons/Throwables",Properties="Gameplay/World/Properties",
-        InventoryRules="Gameplay/Inventory",InsuranceRules="Gameplay/World/Insurance",StorageRules="Gameplay/World/Properties/Storage",PropertiesClient="Client/Properties",ShopsRules="Gameplay/World/Shops",DeathState="Client/CharacterHandler/DeathState",
+        InventoryRules="Gameplay/Inventory",InsuranceRules="Gameplay/World/Insurance",StorageRules="Gameplay/World/Properties/Storage",PropertiesClient="Client/Properties",ShopsRules="Gameplay/World/Shops",VestRules="Gameplay/Weapons/Vests",DeathState="Client/CharacterHandler/DeathState",
         Markers="Client/Markers",RigDial="Client/Rig/Dial",
         RaidCut="Client/Raids/Cut",RaidTools="Client/Raids/Tools",CutRules="Gameplay/World/Properties/Cut",Localization="Utility/Localization"}
     R.paths=paths
@@ -16586,14 +17184,14 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","shopToolStash","shopToolSupply"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
