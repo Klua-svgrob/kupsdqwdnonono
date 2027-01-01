@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.24-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.25-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -11375,6 +11375,7 @@ return function(R)
         self.jumpHeld=false;self.jumpAt=nil
         if self.stopWheelHeight then self:stopWheelHeight() end
         if self.stopWaterDrive then self:stopWaterDrive() end
+        if self.stopNoFallOff then self:stopNoFallOff() end
     end
     local function manualDirection(camera)
         local forward=(rawHeld(Enum.KeyCode.W) and 1 or 0)-(rawHeld(Enum.KeyCode.S) and 1 or 0)
@@ -11923,6 +11924,140 @@ return function(R)
             pcall(clearWaterDrive,R,nil)
             R.waterDriveStatusText="运行异常，已关闭并还原"
             R:off("waterDrive",tostring(message))
+        end
+    end)
+    -- 不摔车（摩托专用，Kind.Class == "Bike"）：拦截原生 BikeThrow 甩车与布娃娃强制下车。
+    -- 原生链路：摩托超速且撞击水平 Δv 达阈值时 Damage.Throws(Kind,...) 返回 true -> Frame(v582) 或 Drive.Crash 调 ThrowOff
+    --   -> u10.Stop("thrown") 本地下车 + Thrown.Throw(抛飞 Root、扣 Humanoid.Health、Ragdoll.Ahead 并 SetAttribute("Ragdolled",true)，
+    --      再发 Network:Send("Vehicles", {Action="Thrown",...}, true) 请服务端正式甩下摩托)。
+    -- 另 Character.Ragdolled 属性变 true 时信号回调调 u10.Stop("ragdoll")。
+    -- 本功能只包装三个模块表的公开字段（Damage.Throws / Thrown.Throw / Drive.Stop），不改 Network 字段、不发伪造包，
+    -- 反而彻底拦掉原生 Thrown 请求包；手动按 F 下车（exit/bail）、server/died/lost/fell 等停止原因一律放行。
+    R.noFallOffStatusText="未开启 · 开启后摩托碰撞、撞击不再把你甩下车"
+    R.noFallOffActive=false
+    R.noFallOffInstalled=nil
+    R.noFallOffBikeCache=false
+    R.noFallOffBikeCacheAt=0
+
+    local function isBikeKind(kind)
+        return type(kind)=="table" and kind.Class=="Bike"
+    end
+
+    local function sessionIsBike(session)
+        if type(session)~="table" then return false end
+        if isBikeKind(session.Kind) then return true end
+        if type(session.Sim)=="table" and isBikeKind(session.Sim.Kind) then return true end
+        return false
+    end
+
+    function R:stopNoFallOff()
+        self.noFallOffActive=false
+        self.noFallOffInstalled=nil
+        self.noFallOffBikeCache=false
+        self.noFallOffBikeCacheAt=0
+        if self.ledger and self.ledger.Groups and self.ledger.Groups.noFallOff then
+            self.ledger:restore("noFallOff")
+        end
+    end
+
+    function R:isRidingBikeNow()
+        local now=os.clock()
+        if now-(self.noFallOffBikeCacheAt or 0)<0.25 then return self.noFallOffBikeCache==true end
+        local riding=false
+        local drive=self:module("Drive")
+        if type(drive)=="table" and type(drive.GetCar)=="function" then
+            local ok,car=pcall(drive.GetCar)
+            if ok and type(car)=="table" and car.Ended~=true then
+                riding=sessionIsBike(car)
+            end
+        end
+        self.noFallOffBikeCache=riding==true
+        self.noFallOffBikeCacheAt=now
+        return self.noFallOffBikeCache==true
+    end
+
+    function R:ensureNoFallOffHooks(damage,thrown,drive)
+        local installed=self.noFallOffInstalled
+        if installed~=nil and self.ledger:owned("noFallOff") then
+            local ok=true
+            for _,item in ipairs(installed) do
+                if item.Object[item.Key]~=item.Value then ok=false;break end
+            end
+            if ok then
+                local readyCount=0
+                if type(damage)=="table" and type(damage.Throws)=="function" then readyCount+=1 end
+                if type(thrown)=="table" and type(thrown.Throw)=="function" then readyCount+=1 end
+                if type(drive)=="table" and type(drive.Stop)=="function" then readyCount+=1 end
+                if readyCount==#installed then return #installed>0 end
+            end
+        end
+        if self.ledger.Groups and self.ledger.Groups.noFallOff then self:stopNoFallOff() end
+        local list={}
+        self.noFallOffInstalled=list
+
+        if type(damage)=="table" and type(damage.Throws)=="function" then
+            local origThrows=damage.Throws
+            self:patch("noFallOff",damage,"Throws",function(kind,speed,dv,...)
+                if R.running and R.settings.noFallOff and isBikeKind(kind) then return false end
+                return origThrows(kind,speed,dv,...)
+            end)
+            list[#list+1]={Object=damage,Key="Throws",Value=damage.Throws}
+        end
+
+        if type(thrown)=="table" and type(thrown.Throw)=="function" then
+            local origThrow=thrown.Throw
+            self:patch("noFallOff",thrown,"Throw",function(session,...)
+                if R.running and R.settings.noFallOff and sessionIsBike(session) then return end
+                return origThrow(session,...)
+            end)
+            list[#list+1]={Object=thrown,Key="Throw",Value=thrown.Throw}
+        end
+
+        if type(drive)=="table" and type(drive.Stop)=="function" then
+            local origStop=drive.Stop
+            self:patch("noFallOff",drive,"Stop",function(reason,...)
+                if R.running and R.settings.noFallOff and (reason=="thrown" or reason=="ragdoll") and R:isRidingBikeNow() then
+                    return
+                end
+                return origStop(reason,...)
+            end)
+            list[#list+1]={Object=drive,Key="Stop",Value=drive.Stop}
+        end
+
+        self.noFallOffActive=#list>0
+        return #list>0
+    end
+
+    function R:syncNoFallOff()
+        if not self.settings.noFallOff then
+            if self.noFallOffActive or self.noFallOffInstalled~=nil or (self.ledger.Groups and self.ledger.Groups.noFallOff) then
+                self:stopNoFallOff()
+            end
+            self.noFallOffStatusText="未开启 · 开启后摩托碰撞、撞击不再把你甩下车"
+            return true
+        end
+        local damage=self:module("VehicleDamage")
+        local thrown=self:module("DriveThrown")
+        local drive=self:module("Drive")
+        local okHook=self:ensureNoFallOffHooks(damage,thrown,drive)
+        if not okHook then
+            self.noFallOffStatusText="正在加载摩托车载模块（Drive / Thrown / Damage）…"
+            return true
+        end
+        if self:isRidingBikeNow() then
+            self.noFallOffStatusText="保护中：当前在摩托上 · 撞车不甩人、不扣摔车血、不因布娃娃下车（按 F 正常下车）"
+        else
+            self.noFallOffStatusText="已就绪待命：开关保持开启，骑上摩托自动生效（不影响四轮汽车）"
+        end
+        return true
+    end
+
+    R:every("motion/noFallOff",0.1,function()
+        local ok,message=pcall(R.syncNoFallOff,R)
+        if not ok then
+            pcall(R.stopNoFallOff,R)
+            R.noFallOffStatusText="运行异常，已关闭并还原"
+            R:off("noFallOff",tostring(message))
         end
     end)
     function R:stopNavigation()
@@ -12765,6 +12900,13 @@ return function(R)
             if not ok then
                 pcall(self.stopWaterDrive,self)
                 self:off("waterDrive",tostring(message))
+            end
+        elseif name=="noFallOff" then
+            local ok,message=pcall(self.syncNoFallOff,self)
+            if not ok then
+                pcall(self.stopNoFallOff,self)
+                self.noFallOffStatusText="开启失败，已自动关闭"
+                self:off("noFallOff",tostring(message))
             end
         end
     end
@@ -17817,6 +17959,15 @@ return function(R, MakeLibrary, InstallStatus)
         local text=tostring(R.waterDriveStatusText or "未开启")
         if text~=lastWaterDriveText then lastWaterDriveText=text;waterDriveStatusLabel:SetText(text) end
     end)
+    left=tabs["载具"]:AddLeftGroupbox("不摔车")
+    toggle(left,"noFallOff","不摔车")
+    local noFallOffStatusLabel=left:AddLabel("未开启 · 开启后摩托碰撞、撞击不再把你甩下车",true)
+    left:AddLabel("摩托专用：开启后撞墙、撞车、剧烈减速不再触发游戏原生甩车（[BikeThrow]），不把人抛下摩托、不扣摔车伤害、不因布娃娃强制下车，也不会向服务端发送原生 Thrown 下车请求包。手动按 F 下车、主动高速跳车、死亡、掉出地图、服务端改座位均照常有效；四轮汽车不受影响。待命式开关：没骑摩托也保持开启，上车自动生效，F8/End 自动关闭并还原。",true)
+    local lastNoFallOffText="未开启 · 开启后摩托碰撞、撞击不再把你甩下车"
+    R:every("UI/noFallOff",0.15,function()
+        local text=tostring(R.noFallOffStatusText or "未开启")
+        if text~=lastNoFallOffText then lastNoFallOffText=text;pcall(function() noFallOffStatusLabel:SetText(text) end) end
+    end)
     right=tabs["载具"]:AddRightGroupbox("定位")
     button(right,"最近载具位置",function()
         local _,_,root=R:body();assert(root,"等待角色")
@@ -18061,13 +18212,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.24-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.25-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
@@ -18100,7 +18251,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         AnimationManager="Gameplay/AnimationManager",CustomAnimation="Gameplay/CustomAnimation",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
-        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",Sea="Gameplay/World/Sea",VehicleBody="Client/Vehicles/Body",VehiclePresentation="Client/Vehicles/Presentation",
+        Laser="Client/LaserEyes",LaserRules="Gameplay/Combat/LaserEyes",Drive="Client/Vehicles/Drive",Vehicles="Gameplay/World/Vehicles",VehiclePhysics="Gameplay/World/Vehicles/Physics",Sea="Gameplay/World/Sea",VehicleBody="Client/Vehicles/Body",VehiclePresentation="Client/Vehicles/Presentation",DriveThrown="Client/Vehicles/Thrown",VehicleDamage="Gameplay/World/Vehicles/Damage",
         Tasks="Client/Tasks",TaskDefs="Gameplay/Progression/Tasks",Heist="Client/Heist",HeistRules="Gameplay/World/Heist",
         Loot="Client/Loot",Lock="Client/Lockpick",LockRing="Client/Lockpick/Ring",LockRules="Gameplay/World/Lockpick",
         Pocket="Client/Pickpocket",PocketBar="Client/Pickpocket/Bar",PocketRules="Gameplay/World/Pickpocket",
@@ -18292,20 +18443,20 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
+        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","howitzerGrab","howitzerAim"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","noFallOff","howitzerGrab","howitzerAim"}) do self.ledger:restore(group) end
         if self.resetNetworkSendChain then pcall(self.resetNetworkSendChain,self) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
