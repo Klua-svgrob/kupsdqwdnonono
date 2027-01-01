@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.13-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.14-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -10407,19 +10407,8 @@ return function(R)
     }
     R.animationNameSet={}
     for _,name in ipairs(R.animationNames) do R.animationNameSet[name]=true end
-    R.animationCustomJoints={"腰部","颈部","左肩","右肩","左肘","右肘","左腕","右腕","左髋","右髋","左膝","右膝","左踝","右踝","根节点"}
-    R.animationCustomJointNames={["腰部"]="Waist",["颈部"]="Neck",["左肩"]="LeftShoulder",["右肩"]="RightShoulder",["左肘"]="LeftElbow",["右肘"]="RightElbow",["左腕"]="LeftWrist",["右腕"]="RightWrist",["左髋"]="LeftHip",["右髋"]="RightHip",["左膝"]="LeftKnee",["右膝"]="RightKnee",["左踝"]="LeftAnkle",["右踝"]="RightAnkle",["根节点"]="Root"}
-    R.animationCustomJointSet={}
-    R.animationCustomJointAliases={}
-    for _,name in ipairs(R.animationCustomJoints) do
-        R.animationCustomJointSet[name]=true
-        R.animationCustomJointAliases[R.animationCustomJointNames[name]]=name
-    end
-    local function canonicalCustomJoint(name)
-        if type(name)~="string" then return nil end
-        if R.animationCustomJointSet[name] then return name end
-        return R.animationCustomJointAliases[name]
-    end
+    R.animationCustomJoints={"腰部"}
+    R.animationCustomJointNames={["腰部"]="Waist"}
     local function readClientAnimator(character)
         local candidates={}
         local ok,value=pcall(function() return _G and rawget(_G,"ClientAnimator") end)
@@ -10669,145 +10658,14 @@ return function(R)
         self.animationPlayRetryAt=nil
         stopAnimationRecords(self,fade)
         if self.stopCustomAnimation then pcall(self.stopCustomAnimation,self) end
-        if self.closeCustomAnimationEditor then pcall(self.closeCustomAnimationEditor,self) end
         if self.animationOwnedManager then pcall(self.animationOwnedManager.Destroy,self.animationOwnedManager);self.animationOwnedManager=nil end
         self.status.Animation=nil
     end
 
-    local function parseCustomKeyframes(raw)
-        local entries={}
-        if type(raw)~="string" or raw=="" then return entries end
-        for item in string.gmatch(raw,"[^;]+") do
-            local joint,time,x,y,z=string.match(item,"^%s*([^,]-)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*,%s*([%+%-%d%.eE]+)%s*$")
-            local name=canonicalCustomJoint(joint)
-            if name then
-                local tv,xv,yv,zv=tonumber(time),tonumber(x),tonumber(y),tonumber(z)
-                if tv and xv and yv and zv and tv==tv and xv==xv and yv==yv and zv==zv then
-                    entries[#entries+1]={Joint=name,Time=math.clamp(tv,0,100),X=math.clamp(xv,-180,180),Y=math.clamp(yv,-180,180),Z=math.clamp(zv,-180,180)}
-                end
-                if #entries>=120 then break end
-            end
-        end
-        table.sort(entries,function(a,b)
-            if a.Joint==b.Joint then return a.Time<b.Time end
-            return a.Joint<b.Joint
-        end)
-        return entries
-    end
-    local function serializeCustomKeyframes(entries)
-        local parts={}
-        for _,entry in ipairs(entries or {}) do
-            parts[#parts+1]=string.format("%s,%.2f,%.1f,%.1f,%.1f",entry.Joint,entry.Time,entry.X,entry.Y,entry.Z)
-        end
-        return table.concat(parts,";")
-    end
-    function R:customAnimationKeyframes()
-        local raw=self.settings.customAnimationData
-        if self.customAnimationCache and self.customAnimationCache.Raw==raw then return self.customAnimationCache.List end
-        local entries=parseCustomKeyframes(raw)
-        local grouped={}
-        for _,entry in ipairs(entries) do
-            local list=grouped[entry.Joint]
-            if not list then list={};grouped[entry.Joint]=list end
-            list[#list+1]=entry
-        end
-        local cache={Raw=raw,List=entries,Grouped=grouped}
-        self.customAnimationCache=cache
-        return entries
-    end
-    function R:writeCustomKeyframe()
-        local rawJoint=type(self.settings.customAnimJoint)=="string" and self.settings.customAnimJoint or "腰部"
-        local joint=canonicalCustomJoint(rawJoint)
-        if not joint then error("未知关节："..tostring(rawJoint),0) end
-        local time=math.clamp(tonumber(self.settings.customAnimTime) or 0,0,100)
-        local x=math.clamp(tonumber(self.settings.customAnimRotX) or 0,-180,180)
-        local y=math.clamp(tonumber(self.settings.customAnimRotY) or 0,-180,180)
-        local z=math.clamp(tonumber(self.settings.customAnimRotZ) or 0,-180,180)
-        local entries={}
-        for _,entry in ipairs(self:customAnimationKeyframes()) do entries[#entries+1]={Joint=entry.Joint,Time=entry.Time,X=entry.X,Y=entry.Y,Z=entry.Z} end
-        local replaced=false
-        for _,entry in ipairs(entries) do
-            if entry.Joint==joint and math.abs(entry.Time-time)<0.5 then
-                entry.Time=time;entry.X=x;entry.Y=y;entry.Z=z;replaced=true;break
-            end
-        end
-        if not replaced then
-            if #entries>=120 then error("自定义动画关键帧已达上限（120 条）",0) end
-            entries[#entries+1]={Joint=joint,Time=time,X=x,Y=y,Z=z}
-        end
-        table.sort(entries,function(a,b)
-            if a.Joint==b.Joint then return a.Time<b.Time end
-            return a.Joint<b.Joint
-        end)
-        local raw=serializeCustomKeyframes(entries)
-        assert(#raw<=8192,"自定义动画数据过长")
-        self:Set("customAnimationData",raw)
-        self.settings.customAnimPreview=true;self.pendingControls=self.pendingControls or {};self.pendingControls.customAnimPreview=true
-        self:syncCustomAnimation(true)
-        return #entries
-    end
-    function R:clearCustomKeyframes()
-        self:Set("customAnimationData","")
-        self:stopCustomAnimation()
-        return 0
-    end
-    function R:deleteCustomKeyframe(joint,timePercent)
-        local name=canonicalCustomJoint(joint)
-        if not name then error("未知关节："..tostring(joint),0) end
-        local time=math.clamp(tonumber(timePercent) or 0,0,100)
-        local entries={}
-        local removed=false
-        for _,entry in ipairs(self:customAnimationKeyframes()) do
-            if entry.Joint==name and math.abs(entry.Time-time)<0.5 then
-                removed=true
-            else
-                entries[#entries+1]={Joint=entry.Joint,Time=entry.Time,X=entry.X,Y=entry.Y,Z=entry.Z}
-            end
-        end
-        if not removed then return false end
-        self:Set("customAnimationData",serializeCustomKeyframes(entries))
-        if self.settings.customAnimPlay or self.settings.customAnimPreview then self:syncCustomAnimation(true) end
-        return true
-    end
-    function R:closeCustomAnimationEditor()
-        local close=self.customAnimEditorClose
-        self.customAnimEditorClose=nil
-        self.customAnimEditorTick=nil
-        if type(close)=="function" then
-            local ok,message=pcall(close)
-            if not ok then self:issue("customAnim/editor",message) end
-        end
-    end
-    local function sampleCustomJoint(list,time)
-        if not list or #list==0 then return nil end
-        local first=list[1]
-        if time<=first.Time then return first.X,first.Y,first.Z end
-        local last=list[#list]
-        if time>=last.Time then return last.X,last.Y,last.Z end
-        for i=1,#list-1 do
-            local a,b=list[i],list[i+1]
-            if time>=a.Time and time<=b.Time then
-                local span=b.Time-a.Time
-                local alpha=span>1e-6 and (time-a.Time)/span or 0
-                return a.X+(b.X-a.X)*alpha,a.Y+(b.Y-a.Y)*alpha,a.Z+(b.Z-a.Z)*alpha
-            end
-        end
-        return last.X,last.Y,last.Z
-    end
-    function R:sampleCustomPose(percent,overrideJoint,overrideX,overrideY,overrideZ)
-        if not self.customAnimationCache or self.customAnimationCache.Raw~=self.settings.customAnimationData then self:customAnimationKeyframes() end
-        local grouped=(self.customAnimationCache and self.customAnimationCache.Grouped) or {}
-        local time=math.clamp(tonumber(percent) or 0,0,100)
-        local pose={}
-        for name,list in pairs(grouped) do
-            local x,y,z=sampleCustomJoint(list,time)
-            if x then pose[name]={X=x,Y=y,Z=z} end
-        end
-        local override=canonicalCustomJoint(overrideJoint)
-        if override then
-            pose[override]={X=math.clamp(tonumber(overrideX) or 0,-180,180),Y=math.clamp(tonumber(overrideY) or 0,-180,180),Z=math.clamp(tonumber(overrideZ) or 0,-180,180)}
-        end
-        return pose
+    R.customAnimPresets={"腰部 Y 轴 +90°","腰部 Y 轴 -90°"}
+    local customPresetAngles={["腰部 Y 轴 +90°"]=90,["腰部 Y 轴 -90°"]=-90}
+    local function customWaistAngleY(settings)
+        return customPresetAngles[settings and settings.customAnimPreset] or 90
     end
     local function findCharacterJoint(character,name)
         if not character then return nil end
@@ -10832,10 +10690,10 @@ return function(R)
         self.customAnimCharacter=nil
         self.customAnimJoints=nil
         if not keepFlags then
-            if self.settings.customAnimPlay or self.settings.customAnimPreview then
-                self.settings.customAnimPlay=false;self.settings.customAnimPreview=false
+            if self.settings.customAnimPlay then
+                self.settings.customAnimPlay=false
                 self.pendingControls=self.pendingControls or {}
-                self.pendingControls.customAnimPlay=false;self.pendingControls.customAnimPreview=false
+                self.pendingControls.customAnimPlay=false
             end
         end
         self.status.CustomAnimation=nil
@@ -10861,27 +10719,16 @@ return function(R)
         self.customAnimJoints=joints
         self.customAnimCharacter=character
         local ok,connection=pcall(moduleValue.AddModifier,character,300,function(rig,pose)
-            if not self.customAnimActive then return end
-            local time=self.customAnimSampleTime or 0
-            local duration=math.clamp(tonumber(self.settings.customAnimDuration) or 2,0.5,10)
-            local percent=math.clamp(time/duration*100,0,100)
-            if not self.customAnimationCache or self.customAnimationCache.Raw~=self.settings.customAnimationData then self:customAnimationKeyframes() end
-            local cache=self.customAnimationCache
-            local grouped=(cache and cache.Grouped) or {}
-            for name,list in pairs(grouped) do
-                local joint=joints[name]
-                local index=joint and rig and rig.Index and rig.Index[joint]
-                if index then
-                    local rx,ry,rz=sampleCustomJoint(list,percent)
-                    if rx then
-                        local base=CFrame.identity
-                        local okC0,c0=pcall(function() return joint.C0 end)
-                        if okC0 and typeof(c0)=="CFrame" and typeof(c0.Rotation)=="CFrame" then base=c0.Rotation end
-                        local delta=base:Inverse()*CFrame.Angles(math.rad(rx),math.rad(ry),math.rad(rz))*base
-                        pose[index]=(pose[index] or CFrame.identity)*delta
-                    end
-                end
-            end
+            if not self.customAnimActive or type(pose)~="table" then return end
+            local angleY=customWaistAngleY(self.settings)
+            local joint=joints["腰部"]
+            local index=joint and rig and rig.Index and rig.Index[joint]
+            if not index then return end
+            local base=CFrame.identity
+            local okC0,c0=pcall(function() return joint.C0 end)
+            if okC0 and typeof(c0)=="CFrame" and typeof(c0.Rotation)=="CFrame" then base=c0.Rotation end
+            local delta=base:Inverse()*CFrame.Angles(0,math.rad(angleY),0)*base
+            pose[index]=(pose[index] or CFrame.identity)*delta
         end)
         if not ok or not connection then
             self.status.CustomAnimation="自定义动画修改器创建失败："..tostring(connection)
@@ -10900,9 +10747,8 @@ return function(R)
     function R:syncCustomAnimation(force)
         local character=self.Player and self.Player.Character
         local playing=self.settings.customAnimPlay==true
-        local preview=self.settings.customAnimPreview==true
-        if not playing and not preview then
-            if self.customAnimConnection or self.customAnimActive or self.customAnimPlaying then self:stopCustomAnimation(true) end
+        if not playing then
+            if self.customAnimConnection or self.customAnimActive then self:stopCustomAnimation(true) end
             return
         end
         if not character or not character.Parent then
@@ -10912,52 +10758,17 @@ return function(R)
         end
         if not self:ensureCustomAnimation(character) then self.customAnimActive=false;return end
         self.customAnimActive=true
-        local duration=math.clamp(tonumber(self.settings.customAnimDuration) or 2,0.5,10)
-        local speed=math.clamp(tonumber(self.settings.customAnimSpeed) or 1,0.25,3)
-        local now=os.clock()
-        if playing then
-            if not self.customAnimPlaying then
-                self.customAnimPlaying=true
-                self.customAnimTime=0
-                self.customAnimLastAt=now
-            end
-            local dt=math.max(0,math.min(now-(self.customAnimLastAt or now),0.25))
-            self.customAnimLastAt=now
-            self.customAnimTime=(self.customAnimTime or 0)+dt*speed
-            if self.customAnimTime>=duration then
-                if self.settings.customAnimLoop then
-                    self.customAnimTime=self.customAnimTime%duration
-                else
-                    self.customAnimTime=duration
-                    self.settings.customAnimPlay=false
-                    self.pendingControls=self.pendingControls or {}
-                    self.pendingControls.customAnimPlay=false
-                    self.customAnimPlaying=false
-                end
-            end
-            self.customAnimSampleTime=self.customAnimTime
-            local keyCount=#self:customAnimationKeyframes()
-            self.status.CustomAnimation=string.format("播放自定义动画 · %.1fs / %.1fs · %d 关键帧",self.customAnimTime,duration,keyCount)
-        else
-            self.customAnimPlaying=false
-            self.customAnimLastAt=nil
-            self.customAnimSampleTime=math.clamp(tonumber(self.settings.customAnimTime) or 0,0,100)/100*duration
-            local keyCount=#self:customAnimationKeyframes()
-            self.status.CustomAnimation=string.format("预览关键帧 · %.1fs · %d 关键帧",self.customAnimSampleTime,keyCount)
-        end
+        self.customAnimPlaying=true
+        local angleY=customWaistAngleY(self.settings)
+        self.status.CustomAnimation=string.format("播放自定义动画 · 腰部 Y %d°",angleY)
     end
     R:every("motion/customAnim",0.016,function()
-        if type(R.customAnimEditorTick)=="function" then
-            local okTick,tickMessage=pcall(R.customAnimEditorTick)
-            if not okTick then R:issue("customAnim/editor",tickMessage) end
-        end
         local ok,message=pcall(R.syncCustomAnimation,R)
         if not ok then
             pcall(R.stopCustomAnimation,R)
             R:off("customAnimPlay",message)
-            R:off("customAnimPreview",message,true)
         end
-    end,{"customAnimPlay","customAnimPreview","customAnimationData","customAnimTime","customAnimDuration","customAnimSpeed","customAnimLoop"})
+    end,{"customAnimPlay","customAnimPreset"})
     function R:playAnimation(path,override,soft)
         path=path or self.settings.animationName
         assert(type(path)=="string" and self.animationNameSet[path],"未知动画："..tostring(path))
@@ -11201,22 +11012,10 @@ return function(R)
             self:syncAnimation()
         elseif name=="animationPause" or name=="fixedAnimation" or name=="animationFixedTime" or name=="animationSpeed" then
             self:applyAnimationState()
-        elseif name=="customAnimationData" then
-            self.customAnimationCache=nil
-            if self.settings.customAnimPlay or self.settings.customAnimPreview then self:syncCustomAnimation(true) end
-        elseif name=="customAnimPlay" or name=="customAnimPreview" then
-            if name=="customAnimPlay" and value then
-                self.settings.customAnimPreview=false
-                self.pendingControls=self.pendingControls or {}
-                self.pendingControls.customAnimPreview=false
-                self.customAnimPlaying=false
-            elseif name=="customAnimPlay" and not value then
-                self.customAnimPlaying=false
-                self.customAnimLastAt=nil
-            end
+        elseif name=="customAnimPlay" then
             self:syncCustomAnimation(true)
-        elseif name=="customAnimTime" or name=="customAnimDuration" or name=="customAnimSpeed" or name=="customAnimLoop" then
-            if self.settings.customAnimPlay or self.settings.customAnimPreview then self:syncCustomAnimation(true) end
+        elseif name=="customAnimPreset" then
+            if self.settings.customAnimPlay then self:syncCustomAnimation(true) end
         elseif name=="orientation" then
             if value then
                 local ok,message=pcall(self.updateOrientation,self)
@@ -12039,8 +11838,7 @@ return function(R,api)
                     local limits=self.limits and self.limits[key]
                     if limits then candidate=math.clamp(candidate,limits[1],limits[2]) end
                 elseif type(candidate)=="string" then
-                    if key=="customAnimationData" then assert(#candidate<=8192,"配置文本过长："..key)
-                    else assert(#candidate<=160,"配置文本过长："..key) end
+                    assert(#candidate<=160,"配置文本过长："..key)
                     local values=self.values and self.values[key]
                     if values then assert(table.find(values,candidate),"配置选项无效："..key) end
                 end
@@ -14477,568 +14275,6 @@ return function(R, MakeLibrary, InstallStatus)
     button(right,"清空巡逻路线",function()R:clearRoute()end)
     local jobLabel=right:AddLabel("尚未启动",true)
     right:AddLabel("手动按 WASD 暂停导航；菜单、输入、失焦和死亡时暂停操作。",true)
-    local openCustomAnimEditor
-    openCustomAnimEditor=function()
-        if R.closeCustomAnimationEditor then pcall(R.closeCustomAnimationEditor,R) end
-        local character=R.Player and R.Player.Character
-        if not character then error("当前没有可用角色，无法克隆预览模型",0) end
-        R:restoreEntryIdentity()
-        local container=R:hiddenContainer()
-        if not container then error("找不到可用的界面容器",0) end
-        local UIS=R.Services.Input
-        local function new(class,parent,props)
-            local obj=Instance.new(class)
-            if props then for key,value in pairs(props) do obj[key]=value end end
-            if parent then obj.Parent=parent end
-            return obj
-        end
-        local BG=Color3.fromRGB(13,15,24)
-        local PANEL=Color3.fromRGB(18,21,33)
-        local CARD=Color3.fromRGB(24,28,44)
-        local CARD2=Color3.fromRGB(32,37,58)
-        local BORDER=Color3.fromRGB(63,71,102)
-        local ACCENT=Color3.fromRGB(139,92,246)
-        local ACCENT_SOFT=Color3.fromRGB(45,35,82)
-        local CYAN=Color3.fromRGB(34,211,238)
-        local GOLD=Color3.fromRGB(245,158,11)
-        local TEXT=Color3.fromRGB(238,242,255)
-        local MUTED=Color3.fromRGB(148,163,184)
-        local DANGER=Color3.fromRGB(244,63,94)
-        local OKGREEN=Color3.fromRGB(52,211,153)
-        local selected,selectedTitle,keyList,keyCountLabel,clearButton
-        local selectJoint,loadDraftFromKeyframes,refreshKeyList,jumpToKey,setTimePercent,showNotice,safeSet,applyToggles
-        local connections={}
-        local closed=false
-        local function connect(signal,fn)
-            local connection=signal:Connect(function(...)
-                if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
-                return fn(...)
-            end)
-            connections[#connections+1]=connection
-            return connection
-        end
-        local function safeConnect(signal,fn)
-            if not signal then return false end
-            local ok=pcall(function() connect(signal,fn) end)
-            return ok
-        end
-        local screen=new("ScreenGui",nil,{Name="P832AnimEditor",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=960,Archivable=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
-        screen.Parent=container
-        local mousePrevIcon,mousePrevBehavior
-        pcall(function() mousePrevIcon=UIS.MouseIconEnabled end)
-        pcall(function() mousePrevBehavior=UIS.MouseBehavior end)
-        pcall(function() UIS.MouseIconEnabled=true;UIS.MouseBehavior=Enum.MouseBehavior.Default end)
-        local function label(parent,props)
-            props.BackgroundTransparency=props.BackgroundTransparency or 1
-            props.BorderSizePixel=0
-            props.Font=props.Font or Enum.Font.GothamMedium
-            props.TextColor3=props.TextColor3 or TEXT
-            props.TextYAlignment=props.TextYAlignment or Enum.TextYAlignment.Center
-            return new("TextLabel",parent,props)
-        end
-        local function divider(parent,y)
-            return new("Frame",parent,{BackgroundColor3=BORDER,BackgroundTransparency=0.5,BorderSizePixel=0,Position=UDim2.fromOffset(12,y),Size=UDim2.new(1,-24,0,1)})
-        end
-        local backdrop=new("TextButton",screen,{Text="",AutoButtonColor=false,BackgroundColor3=Color3.fromRGB(3,5,12),BackgroundTransparency=0.35,BorderSizePixel=0,Position=UDim2.fromScale(0,0),Size=UDim2.fromScale(1,1),ZIndex=1})
-        local panel=new("Frame",screen,{BackgroundColor3=PANEL,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromScale(0.5,0.5),Size=UDim2.fromOffset(940,640),ZIndex=2})
-        new("UICorner",panel,{CornerRadius=UDim.new(0,14)})
-        new("UIStroke",panel,{Color=Color3.fromRGB(92,82,150),Thickness=1.2,Transparency=0.2})
-        new("Frame",panel,{BackgroundColor3=ACCENT,BorderSizePixel=0,Position=UDim2.fromOffset(18,15),Size=UDim2.fromOffset(4,20),ZIndex=3})
-        label(panel,{Text="自定义动画编辑器 · v"..tostring(R.version or ""),Position=UDim2.fromOffset(30,10),Size=UDim2.fromOffset(210,30),Font=Enum.Font.GothamBold,TextSize=18,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=3})
-        local statusText=label(panel,{Text="就绪",Position=UDim2.fromOffset(236,12),Size=UDim2.new(1,-290,0,26),Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Right,ZIndex=3})
-        local closeButton=new("TextButton",panel,{Text="×",AutoButtonColor=false,BackgroundColor3=Color3.fromRGB(38,32,58),BorderSizePixel=0,Font=Enum.Font.GothamBold,TextSize=22,TextColor3=Color3.fromRGB(220,214,255),Position=UDim2.new(1,-44,0,8),Size=UDim2.fromOffset(32,32),ZIndex=4})
-        new("UICorner",closeButton,{CornerRadius=UDim.new(0,9)})
-        local body=new("Frame",panel,{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(18,52),Size=UDim2.new(1,-36,1,-70),ZIndex=3})
-        local leftCard=new("Frame",body,{BackgroundColor3=CARD,BorderSizePixel=0,Position=UDim2.fromOffset(0,0),Size=UDim2.fromOffset(520,570),ZIndex=3})
-        new("UICorner",leftCard,{CornerRadius=UDim.new(0,12)})
-        new("UIStroke",leftCard,{Color=BORDER,Thickness=1,Transparency=0.35})
-        local rightCard=new("Frame",body,{BackgroundColor3=CARD,BorderSizePixel=0,Position=UDim2.fromOffset(536,0),Size=UDim2.new(1,-536,1,0),ZIndex=3})
-        new("UICorner",rightCard,{CornerRadius=UDim.new(0,12)})
-        new("UIStroke",rightCard,{Color=BORDER,Thickness=1,Transparency=0.35})
-        label(leftCard,{Text="角色预览",Position=UDim2.fromOffset(12,4),Size=UDim2.fromOffset(86,24),Font=Enum.Font.GothamBold,TextSize=14,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left})
-        label(leftCard,{Text="点击关节标记 · 拖动旋转",Position=UDim2.fromOffset(100,4),Size=UDim2.fromOffset(172,24),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Left})
-        local viewAngleLabel=label(leftCard,{Text="视角 15°",Position=UDim2.fromOffset(272,4),Size=UDim2.fromOffset(84,24),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=CYAN,TextXAlignment=Enum.TextXAlignment.Left})
-        local function makeButton(parent,x,y,w,h,text,bg,fg,fontSize,onClick)
-            local button=new("TextButton",parent,{Text=text,AutoButtonColor=false,BackgroundColor3=bg,BorderSizePixel=0,Font=Enum.Font.GothamBold,TextSize=fontSize or 12,TextColor3=fg or TEXT,Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h)})
-            new("UICorner",button,{CornerRadius=UDim.new(0,7)})
-            if onClick then safeConnect(button.Activated,onClick) end
-            return button
-        end
-        local viewport=new("ViewportFrame",leftCard,{BackgroundColor3=Color3.fromRGB(15,18,31),BorderSizePixel=0,Position=UDim2.fromOffset(0,32),Size=UDim2.fromOffset(520,538),ZIndex=1})
-        local viewCam=new("Camera",viewport,{FieldOfView=34})
-        viewport.CurrentCamera=viewCam
-        pcall(function()
-            viewport.Ambient=Color3.fromRGB(160,160,175)
-            viewport.LightColor=Color3.fromRGB(255,255,255)
-            viewport.LightDirection=Vector3.new(-0.45,-1,-0.55)
-        end)
-        local world=new("WorldModel",viewport,{})
-        new("Part",world,{Name="PreviewFloor",Anchored=true,CanCollide=false,Size=Vector3.new(9,0.3,9),CFrame=CFrame.new(0,-0.15,0),Color=Color3.fromRGB(39,46,76),Material=Enum.Material.SmoothPlastic,TopSurface=Enum.SurfaceType.Smooth,BottomSurface=Enum.SurfaceType.Smooth})
-        local viewYaw=15
-        local viewFocusY=2.5
-        local viewHeight=5
-        local camDistance=11
-        local updateCamera
-        local function jointWorldPosition(joint)
-            local p0,p1=joint.Part0,joint.Part1
-            if p0 and p1 then return (p0.Position+p1.Position)*0.5 end
-            if p1 then return p1.Position end
-            if p0 then return p0.Position end
-            if joint.WorldPosition then return joint.WorldPosition end
-            local a0=joint.Attachment0
-            if a0 and a0.WorldPosition then return a0.WorldPosition end
-            local parent=joint.Parent
-            if parent and parent:IsA("BasePart") then return parent.Position end
-            return nil
-        end
-        local cloneOk,cloneResult,cloneFocusY,cloneHeight=pcall(function()
-            local archOk,wasArch=pcall(function() return character.Archivable end)
-            if not archOk or wasArch~=true then pcall(function() character.Archivable=true end) end
-            local copied=character:Clone()
-            if not archOk or wasArch~=true then pcall(function() character.Archivable=wasArch end) end
-            assert(copied,"无法克隆角色")
-            local trash={}
-            for _,descendant in ipairs(copied:GetDescendants()) do
-                local okDrop,drop=pcall(function()
-                    return descendant:IsA("LuaSourceContainer") or descendant:IsA("Humanoid") or descendant:IsA("Animator") or descendant:IsA("BillboardGui") or descendant:IsA("Sound") or descendant:IsA("Highlight")
-                end)
-                if okDrop and drop then trash[#trash+1]=descendant end
-            end
-            for _,item in ipairs(trash) do pcall(function() item:Destroy() end) end
-            copied.Parent=world
-            local pivot=copied:GetPivot()
-            local targetY,focusY,height=3,2.5,5
-            local bbOk,bbCF,bbSize=pcall(function() return copied:GetBoundingBox() end)
-            if bbOk and bbCF and bbSize then
-                height=math.max(tonumber(bbSize.Y) or 5,1)
-                local bottomOffset=(bbCF.Position.Y-bbSize.Y*0.5)-pivot.Position.Y
-                targetY=0.03-bottomOffset
-                focusY=targetY+(bbCF.Position.Y-pivot.Position.Y)
-                copied:PivotTo(CFrame.new(0,targetY,0)*CFrame.Angles(0,math.rad(15),0))
-            else
-                copied:PivotTo(CFrame.new(0,3,0)*CFrame.Angles(0,math.rad(15),0))
-            end
-            return copied,focusY,height
-        end)
-        if not cloneOk then
-            pcall(function() screen:Destroy() end)
-            pcall(function() if mousePrevIcon~=nil then UIS.MouseIconEnabled=mousePrevIcon end end)
-            pcall(function() if mousePrevBehavior~=nil then UIS.MouseBehavior=mousePrevBehavior end end)
-            error("创建角色克隆失败："..tostring(cloneResult),0)
-        end
-        local clone,viewFocusY,viewHeight=cloneResult,cloneFocusY,cloneHeight
-        camDistance=math.clamp(viewHeight*2.1,8,24)
-        local cloneJoints,cloneBaseC0,cloneBaseRot={},{},{}
-        for _,name in ipairs(R.animationCustomJoints) do
-            local engineName=R.animationCustomJointNames[name] or name
-            local okFind,found=pcall(function() return clone:FindFirstChild(engineName,true) end)
-            if okFind and found then
-                cloneJoints[name]=found
-                local c0=nil
-                pcall(function() c0=found.C0 end)
-                if typeof(c0)=="CFrame" then
-                    cloneBaseC0[name]=c0
-                    local rot=nil
-                    pcall(function() rot=c0.Rotation end)
-                    if typeof(rot)=="CFrame" then cloneBaseRot[name]=rot end
-                end
-            end
-        end
-        local lastMouseX=nil
-        local draggingView=false
-        local function close()
-            if closed then return end
-            if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
-            closed=true
-            R.customAnimEditorTick=nil
-            if R.customAnimEditorClose==close then R.customAnimEditorClose=nil end
-            for _,connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
-            connections={}
-            if R.settings.customAnimPreview then pcall(R.Set,R,"customAnimPreview",false) end
-            pcall(function() if mousePrevIcon~=nil then UIS.MouseIconEnabled=mousePrevIcon end end)
-            pcall(function() if mousePrevBehavior~=nil then UIS.MouseBehavior=mousePrevBehavior end end)
-            pcall(function() screen:Destroy() end)
-            clone=nil;world=nil;viewport=nil;screen=nil;cloneJoints={};cloneBaseC0={};cloneBaseRot={}
-        end
-        R.customAnimEditorClose=close
-        safeConnect(closeButton.Activated,close)
-        safeConnect(backdrop.Activated,function() end)
-        safeConnect(UIS.InputBegan,function(input)
-            if input.KeyCode==Enum.KeyCode.Escape then close() end
-        end)
-        local notice,noticeUntil,noticeError=nil,nil,false
-        showNotice=function(text,isError)
-            notice=tostring(text);noticeUntil=os.clock()+3;noticeError=isError==true
-        end
-        safeSet=function(key,value)
-            local ok,message=pcall(R.Set,R,key,value)
-            if not ok then showNotice("操作失败："..tostring(message),true) end
-            return ok
-        end
-        local function normalizeJoint()
-            local raw=R.settings.customAnimJoint
-            if type(raw)=="string" and R.animationCustomJointSet and R.animationCustomJointSet[raw] then return raw end
-            if type(raw)=="string" and R.animationCustomJointAliases and R.animationCustomJointAliases[raw] then return R.animationCustomJointAliases[raw] end
-            return "腰部"
-        end
-        selected=normalizeJoint()
-        selectedTitle=label(rightCard,{Text="当前关节："..selected,Position=UDim2.fromOffset(12,8),Size=UDim2.new(1,-24,0,22),Font=Enum.Font.GothamBold,TextSize=16,TextColor3=GOLD,TextXAlignment=Enum.TextXAlignment.Left})
-        label(rightCard,{Text="点击左侧角色身上的关节标记切换",Position=UDim2.fromOffset(12,30),Size=UDim2.new(1,-24,0,16),TextSize=11,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Left})
-        divider(rightCard,50)
-        local function durationValue()
-            return math.clamp(tonumber(R.settings.customAnimDuration) or 2,0.5,10)
-        end
-        loadDraftFromKeyframes=function()
-            local percent=math.clamp(tonumber(R.settings.customAnimTime) or 0,0,100)
-            local pose=R:sampleCustomPose(percent)
-            local p=pose[selected] or {X=0,Y=0,Z=0}
-            pcall(R.Set,R,"customAnimRotX",math.clamp(tonumber(p.X) or 0,-180,180))
-            pcall(R.Set,R,"customAnimRotY",math.clamp(tonumber(p.Y) or 0,-180,180))
-            pcall(R.Set,R,"customAnimRotZ",math.clamp(tonumber(p.Z) or 0,-180,180))
-        end
-        setTimePercent=function(value)
-            if R.settings.customAnimPlay==true then safeSet("customAnimPlay",false) end
-            safeSet("customAnimTime",math.clamp(tonumber(value) or 0,0,100))
-            loadDraftFromKeyframes()
-        end
-        selectJoint=function(name)
-            if type(name)~="string" or (R.animationCustomJointSet and not R.animationCustomJointSet[name]) then return end
-            if selected~=name then
-                selected=name
-                pcall(R.Set,R,"customAnimJoint",name)
-                selectedTitle.Text="当前关节："..name
-                loadDraftFromKeyframes()
-                showNotice("正在编辑："..name)
-            end
-        end
-        pcall(R.Set,R,"customAnimJoint",selected)
-        local sliders={}
-        local function makeSlider(key,y,text,low,high,step,getValue,setValue,format)
-            local row=new("Frame",rightCard,{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(12,y),Size=UDim2.new(1,-24,0,34)})
-            label(row,{Text=text,Position=UDim2.fromOffset(0,4),Size=UDim2.fromOffset(88,18),Font=Enum.Font.GothamMedium,TextSize=13,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left})
-            local valueLabel=label(row,{Text="",Position=UDim2.new(1,-94,0,4),Size=UDim2.fromOffset(94,18),Font=Enum.Font.GothamBold,TextSize=12,TextColor3=CYAN,TextXAlignment=Enum.TextXAlignment.Right})
-            local track=new("TextButton",row,{Text="",AutoButtonColor=false,BackgroundColor3=CARD2,BorderSizePixel=0,Position=UDim2.fromOffset(92,8),Size=UDim2.new(1,-150,0,18)})
-            new("UICorner",track,{CornerRadius=UDim.new(0,9)})
-            local fill=new("Frame",track,{BackgroundColor3=ACCENT,BorderSizePixel=0,Size=UDim2.fromScale(0,1),Position=UDim2.fromScale(0,0),ZIndex=2})
-            new("UICorner",fill,{CornerRadius=UDim.new(0,9)})
-            local knob=new("Frame",track,{BackgroundColor3=TEXT,BorderSizePixel=0,Size=UDim2.fromOffset(14,14),AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0,0,0.5,0),ZIndex=3})
-            new("UICorner",knob,{CornerRadius=UDim.new(0,7)})
-            local slider={Key=key,Track=track,Fill=fill,Knob=knob,ValueLabel=valueLabel,Low=low,High=high,Step=step,Get=getValue,Set=setValue,Format=format}
-            function slider.Apply(value)
-                local clamped=math.clamp(tonumber(value) or low,low,high)
-                local ratio=(clamped-low)/math.max(high-low,1e-6)
-                fill.Size=UDim2.new(ratio,0,1,0)
-                knob.Position=UDim2.new(ratio,0,0.5,0)
-                valueLabel.Text=format(clamped)
-            end
-            local dragging=false
-            local function fromX(x)
-                local absPos=track.AbsolutePosition
-                local absSize=track.AbsoluteSize
-                local ratio=math.clamp((x-absPos.X)/math.max(absSize.X,1),0,1)
-                local raw=low+(high-low)*ratio
-                local stepped=math.clamp(math.floor(raw/step+0.5)*step,low,high)
-                if math.abs(stepped)<1e-9 then stepped=0 end
-                slider.Set(stepped)
-                slider.Apply(stepped)
-            end
-            safeConnect(track.InputBegan,function(input)
-                if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-                    dragging=true
-                    local x=(input.Position and input.Position.X) or UIS:GetMouseLocation().X
-                    fromX(x)
-                    lastMouseX=x
-                end
-            end)
-            safeConnect(UIS.InputChanged,function(input)
-                if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then
-                    local x=input.UserInputType==Enum.UserInputType.Touch and input.Position.X or UIS:GetMouseLocation().X
-                    fromX(x)
-                end
-            end)
-            safeConnect(UIS.InputEnded,function(input)
-                if dragging and (input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then dragging=false end
-            end)
-            sliders[#sliders+1]=slider
-            return slider
-        end
-        makeSlider("rotX",58,"X 轴旋转",-180,180,1,function() return tonumber(R.settings.customAnimRotX) or 0 end,function(v) safeSet("customAnimRotX",v) end,function(v) return string.format("%d°",math.floor(v+0.5)) end)
-        makeSlider("rotY",94,"Y 轴旋转",-180,180,1,function() return tonumber(R.settings.customAnimRotY) or 0 end,function(v) safeSet("customAnimRotY",v) end,function(v) return string.format("%d°",math.floor(v+0.5)) end)
-        makeSlider("rotZ",130,"Z 轴旋转",-180,180,1,function() return tonumber(R.settings.customAnimRotZ) or 0 end,function(v) safeSet("customAnimRotZ",v) end,function(v) return string.format("%d°",math.floor(v+0.5)) end)
-        makeSlider("time",204,"时间点",0,100,1,function() return tonumber(R.settings.customAnimTime) or 0 end,function(v) setTimePercent(v) end,function(v) return string.format("%d%% · %.1fs",math.floor(v+0.5),v/100*durationValue()) end)
-        makeSlider("duration",304,"动画时长",0.5,10,0.1,function() return durationValue() end,function(v) safeSet("customAnimDuration",v) end,function(v) return string.format("%.1fs",v) end)
-        makeSlider("speed",340,"播放速度",0.25,3,0.05,function() return math.clamp(tonumber(R.settings.customAnimSpeed) or 1,0.25,3) end,function(v) safeSet("customAnimSpeed",v) end,function(v) return string.format("%.2fx",v) end)
-        makeButton(rightCard,12,170,166,26,"角度归零",CARD2,TEXT,12,function()
-            safeSet("customAnimRotX",0);safeSet("customAnimRotY",0);safeSet("customAnimRotZ",0)
-            showNotice("角度已归零，点击「写入关键帧」保存")
-        end)
-        makeButton(rightCard,190,170,166,26,"读取关键帧",CARD2,TEXT,12,function()
-            loadDraftFromKeyframes();showNotice("已读取当前时间点的插值角度")
-        end)
-        makeButton(rightCard,12,244,166,32,"写入关键帧",ACCENT,Color3.fromRGB(255,255,255),13,function()
-            if R.settings.customAnimPlay==true then pcall(R.Set,R,"customAnimPlay",false) end
-            local ok,result=pcall(R.writeCustomKeyframe,R)
-            if ok then
-                showNotice("已写入关键帧 · 共 "..tostring(result).." 条")
-                refreshKeyList(true)
-            else
-                showNotice("写入失败："..tostring(result),true)
-            end
-        end)
-        makeButton(rightCard,190,244,166,32,"删除当前帧",Color3.fromRGB(55,24,38),Color3.fromRGB(253,164,175),12,function()
-            local time=math.clamp(tonumber(R.settings.customAnimTime) or 0,0,100)
-            local ok,removed=pcall(R.deleteCustomKeyframe,R,selected,time)
-            if not ok then
-                showNotice("删除失败："..tostring(removed),true)
-            elseif removed then
-                loadDraftFromKeyframes();refreshKeyList(true);showNotice("已删除当前关节在此时间的关键帧")
-            else
-                showNotice("当前时间附近没有该关节的关键帧",true)
-            end
-        end)
-        divider(rightCard,282)
-        label(rightCard,{Text="播放与时长",Position=UDim2.fromOffset(12,288),Size=UDim2.fromOffset(160,16),Font=Enum.Font.GothamBold,TextSize=12,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Left})
-        local toggles={}
-        local function makeToggle(x,y,w,key,text,onToggle)
-            local button=new("TextButton",rightCard,{Text="",AutoButtonColor=false,BackgroundColor3=CARD2,BorderSizePixel=0,Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,26)})
-            new("UICorner",button,{CornerRadius=UDim.new(0,8)})
-            label(button,{Text=text,Position=UDim2.fromOffset(10,0),Size=UDim2.new(1,-64,1,0),Font=Enum.Font.GothamMedium,TextSize=12,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left})
-            local state=label(button,{Text="关闭",Position=UDim2.new(1,-56,0,0),Size=UDim2.fromOffset(50,26),Font=Enum.Font.GothamBold,TextSize=11,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Right})
-            local toggle={Button=button,State=state,Key=key}
-            function toggle.Apply()
-                if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
-                local on=R.settings[key]==true
-                button.BackgroundColor3=on and ACCENT_SOFT or CARD2
-                state.Text=on and "开启" or "关闭"
-                state.TextColor3=on and CYAN or MUTED
-            end
-            safeConnect(button.Activated,function()
-                if onToggle then onToggle() else safeSet(key,not (R.settings[key]==true)) end
-                if applyToggles then applyToggles() end
-            end)
-            toggles[#toggles+1]=toggle
-            return toggle
-        end
-        makeToggle(12,384,166,"customAnimLoop","循环播放")
-        makeToggle(190,384,166,"customAnimPreview","角色预览",function()
-            if R.settings.customAnimPreview==true then
-                safeSet("customAnimPreview",false)
-            else
-                if R.settings.customAnimPlay==true then safeSet("customAnimPlay",false) end
-                safeSet("customAnimPreview",true)
-            end
-        end)
-        makeToggle(12,416,344,"customAnimPlay","播放动画（自动关闭角色预览）")
-        applyToggles=function()
-            for _,toggle in ipairs(toggles) do toggle.Apply() end
-        end
-        divider(rightCard,450)
-        label(rightCard,{Text="关键帧（当前关节）",Position=UDim2.fromOffset(12,454),Size=UDim2.fromOffset(170,16),Font=Enum.Font.GothamBold,TextSize=12,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Left})
-        keyCountLabel=label(rightCard,{Text="共 0 条",Position=UDim2.new(1,-206,0,454),Size=UDim2.fromOffset(194,16),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=CYAN,TextXAlignment=Enum.TextXAlignment.Right})
-        keyList=new("ScrollingFrame",rightCard,{BackgroundColor3=Color3.fromRGB(14,17,28),BorderSizePixel=0,Position=UDim2.fromOffset(12,472),Size=UDim2.new(1,-24,0,68),ScrollBarThickness=3,ScrollBarImageColor3=ACCENT,CanvasSize=UDim2.new(0,0,0,0),ClipsDescendants=true})
-        new("UICorner",keyList,{CornerRadius=UDim.new(0,7)})
-        local listConnections,listRows,listMeta,lastListSig={},{},{},nil
-        local function clearKeyList()
-            for _,connection in ipairs(listConnections) do pcall(function() connection:Disconnect() end) end
-            listConnections={};listRows={};listMeta={}
-            local children=keyList:GetChildren()
-            for _,child in ipairs(children) do pcall(function() child:Destroy() end) end
-        end
-        jumpToKey=function(entry)
-            if R.settings.customAnimPlay==true then safeSet("customAnimPlay",false) end
-            safeSet("customAnimTime",math.clamp(tonumber(entry.Time) or 0,0,100))
-            safeSet("customAnimRotX",math.clamp(tonumber(entry.X) or 0,-180,180))
-            safeSet("customAnimRotY",math.clamp(tonumber(entry.Y) or 0,-180,180))
-            safeSet("customAnimRotZ",math.clamp(tonumber(entry.Z) or 0,-180,180))
-            showNotice(string.format("已跳转到关键帧 %.1f%%",tonumber(entry.Time) or 0))
-        end
-        refreshKeyList=function(force)
-            local sig=tostring(R.settings.customAnimationData).."|"..tostring(selected)
-            if not force and sig==lastListSig then return end
-            lastListSig=sig
-            clearKeyList()
-            local all=R:customAnimationKeyframes()
-            local entries={}
-            for _,entry in ipairs(all) do if entry.Joint==selected then entries[#entries+1]=entry end end
-            table.sort(entries,function(a,b) return a.Time<b.Time end)
-            keyCountLabel.Text=string.format("总计 %d 条 · 本关节 %d 条",#all,#entries)
-            if #entries==0 then
-                local empty=label(keyList,{Text="该关节还没有关键帧",Position=UDim2.fromOffset(8,6),Size=UDim2.new(1,-16,0,20),Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Left})
-                listRows[#listRows+1]=empty
-                keyList.CanvasSize=UDim2.new(0,0,0,32)
-                return
-            end
-            for index,entry in ipairs(entries) do
-                local row=new("TextButton",keyList,{Text=string.format("%5.1f%%    X %+4.0f°   Y %+4.0f°   Z %+4.0f°",entry.Time,entry.X,entry.Y,entry.Z),AutoButtonColor=false,BackgroundColor3=CARD2,BorderSizePixel=0,Font=Enum.Font.GothamMedium,TextSize=11,TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left,Position=UDim2.fromOffset(4,(index-1)*23+2),Size=UDim2.new(1,-12,0,20)})
-                new("UICorner",row,{CornerRadius=UDim.new(0,5)})
-                local ok=pcall(function()
-                    listConnections[#listConnections+1]=row.Activated:Connect(function()
-                        local current={Joint=selected,Time=entry.Time,X=entry.X,Y=entry.Y,Z=entry.Z}
-                        jumpToKey(current)
-                    end)
-                end)
-                listRows[#listRows+1]=row
-                listMeta[#listMeta+1]={Row=row,Time=entry.Time}
-            end
-            keyList.CanvasSize=UDim2.new(0,0,0,#entries*23+4)
-        end
-        local clearArmed,clearArmedUntil=false,0
-        clearButton=makeButton(rightCard,12,540,344,24,"清空全部关键帧",Color3.fromRGB(45,22,32),Color3.fromRGB(253,164,175),11,function()
-            if not clearArmed or os.clock()>=clearArmedUntil then
-                clearArmed=true;clearArmedUntil=os.clock()+2.5;clearButton.Text="再点一次确认清空"
-                showNotice("再次点击确认清空全部自定义动画关键帧",true)
-            else
-                clearArmed=false;clearButton.Text="清空全部关键帧"
-                local ok,message=pcall(R.clearCustomKeyframes,R)
-                if ok then
-                    loadDraftFromKeyframes();refreshKeyList(true);showNotice("已清空全部关键帧")
-                else
-                    showNotice("清空失败："..tostring(message),true)
-                end
-            end
-        end)
-        local dragLayer=new("TextButton",leftCard,{Text="",AutoButtonColor=false,BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(0,32),Size=UDim2.fromOffset(520,538),ZIndex=2})
-        local markerLayer=new("Frame",leftCard,{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(0,32),Size=UDim2.fromOffset(520,538),ClipsDescendants=true,ZIndex=3})
-        local markerShort={["腰部"]="腰",["颈部"]="颈",["左肩"]="左肩",["右肩"]="右肩",["左肘"]="左肘",["右肘"]="右肘",["左腕"]="左腕",["右腕"]="右腕",["左髋"]="左髋",["右髋"]="右髋",["左膝"]="左膝",["右膝"]="右膝",["左踝"]="左踝",["右踝"]="右踝",["根节点"]="根"}
-        local markerVisuals={}
-        for _,name in ipairs(R.animationCustomJoints) do
-            local markerButton=new("TextButton",markerLayer,{Text=markerShort[name] or name,AutoButtonColor=false,BackgroundColor3=Color3.fromRGB(30,36,58),BorderSizePixel=0,Font=Enum.Font.GothamBold,TextSize=10,TextColor3=TEXT,Position=UDim2.fromOffset(0,0),Size=UDim2.fromOffset(36,20),Visible=false,ZIndex=4})
-            local corner=new("UICorner",markerButton,{CornerRadius=UDim.new(0,8)})
-            local stroke=new("UIStroke",markerButton,{Thickness=1,Color=Color3.fromRGB(112,126,170),Transparency=0.1})
-            markerVisuals[name]={Button=markerButton,Stroke=stroke}
-            safeConnect(markerButton.Activated,function() selectJoint(name) end)
-        end
-        local projectionWidth,projectionHeight=520,538
-        local function projectPoint(position)
-            local relative=viewCam.CFrame:PointToObjectSpace(position)
-            local depth=-relative.Z
-            if depth<=0.01 then return nil end
-            local halfFov=math.tan(math.rad((tonumber(viewCam.FieldOfView) or 34)*0.5))
-            local aspect=projectionWidth/math.max(projectionHeight,1)
-            local nx=relative.X/(depth*halfFov*aspect)
-            local ny=relative.Y/(depth*halfFov)
-            if nx<-1 or nx>1 or ny<-1 or ny>1 then return nil end
-            return (nx+1)*0.5*projectionWidth,(1-ny)*0.5*projectionHeight
-        end
-        updateCamera=function()
-            local size=markerLayer.AbsoluteSize
-            projectionWidth=(size and size.X>0) and size.X or 520
-            projectionHeight=(size and size.Y>0) and size.Y or 538
-            local radians=math.rad(viewYaw)
-            local camX=math.sin(radians)*camDistance
-            local camZ=math.cos(radians)*camDistance
-            viewCam.CFrame=CFrame.lookAt(Vector3.new(camX,viewFocusY+viewHeight*0.12,camZ),Vector3.new(0,viewFocusY,0))
-            viewAngleLabel.Text=string.format("视角 %d°",((math.floor(viewYaw+0.5)%360)+360)%360)
-        end
-        makeButton(leftCard,360,4,50,24,"↺",CARD2,TEXT,12,function() viewYaw=viewYaw-30;updateCamera() end)
-        makeButton(leftCard,412,4,50,24,"↻",CARD2,TEXT,12,function() viewYaw=viewYaw+30;updateCamera() end)
-        makeButton(leftCard,464,4,46,24,"复位",CARD2,CYAN,11,function() viewYaw=15;camDistance=math.clamp(viewHeight*2.1,8,24);updateCamera() end)
-        safeConnect(dragLayer.InputBegan,function(input)
-            if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-                draggingView=true
-                lastMouseX=(input.Position and input.Position.X) or UIS:GetMouseLocation().X
-            end
-        end)
-        safeConnect(UIS.InputChanged,function(input)
-            if draggingView and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then
-                local x=input.UserInputType==Enum.UserInputType.Touch and input.Position.X or UIS:GetMouseLocation().X
-                if lastMouseX then viewYaw=viewYaw-(x-lastMouseX)*0.6 end
-                lastMouseX=x
-                updateCamera()
-            end
-        end)
-        safeConnect(UIS.InputEnded,function(input)
-            if draggingView and (input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then draggingView=false end
-        end)
-        updateCamera()
-        selectedTitle.Text="当前关节："..selected
-        loadDraftFromKeyframes()
-        refreshKeyList(true)
-        applyToggles()
-        R.customAnimEditorTick=function()
-            if closed then return end
-            if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
-            local now=os.clock()
-            local st=R.settings
-            local current=normalizeJoint()
-            if current~=selected then
-                selected=current
-                selectedTitle.Text="当前关节："..selected
-                loadDraftFromKeyframes()
-            end
-            if notice and noticeUntil and now>=noticeUntil then notice=nil end
-            if notice then
-                statusText.Text=notice
-                statusText.TextColor3=noticeError and Color3.fromRGB(255,140,150) or CYAN
-            else
-                local base=tostring(R.status.CustomAnimation or "就绪")
-                statusText.Text=string.format("%s · 关键帧 %d / 120",base,#R:customAnimationKeyframes())
-                statusText.TextColor3=MUTED
-            end
-            if clearArmed and now>=clearArmedUntil then clearArmed=false;clearButton.Text="清空全部关键帧" end
-            local duration=durationValue()
-            local playing=st.customAnimPlay==true
-            local playPercent=math.clamp((tonumber(R.customAnimSampleTime) or 0)/duration*100,0,100)
-            for _,slider in ipairs(sliders) do
-                local value=slider.Get()
-                if slider.Key=="time" and playing then value=playPercent end
-                slider.Apply(value)
-            end
-            applyToggles()
-            local displayPercent=playing and playPercent or math.clamp(tonumber(st.customAnimTime) or 0,0,100)
-            refreshKeyList(false)
-            for _,meta in ipairs(listMeta) do
-                local active=math.abs(meta.Time-displayPercent)<0.5
-                meta.Row.BackgroundColor3=active and Color3.fromRGB(64,48,20) or CARD2
-                meta.Row.TextColor3=active and Color3.fromRGB(255,213,128) or TEXT
-            end
-            local override=nil
-            if not playing then override=selected end
-            local pose=R:sampleCustomPose(displayPercent,override,st.customAnimRotX,st.customAnimRotY,st.customAnimRotZ)
-            for _,name in ipairs(R.animationCustomJoints) do
-                local joint=cloneJoints[name]
-                if joint then
-                    local p=pose[name]
-                    local rx=math.rad(p and p.X or 0)
-                    local ry=math.rad(p and p.Y or 0)
-                    local rz=math.rad(p and p.Z or 0)
-                    local c0=cloneBaseC0[name]
-                    if c0 then
-                        local okC0=pcall(function() joint.C0=c0*CFrame.Angles(rx,ry,rz) end)
-                        if not okC0 then pcall(function() joint.Transform=CFrame.Angles(rx,ry,rz) end) end
-                    else
-                        pcall(function() joint.Transform=CFrame.Angles(rx,ry,rz) end)
-                    end
-                end
-            end
-            updateCamera()
-            for _,name in ipairs(R.animationCustomJoints) do
-                local visual=markerVisuals[name]
-                local joint=cloneJoints[name]
-                local onScreen=false
-                local sx,sy=0,0
-                if visual and joint then
-                    local okPos,pos=pcall(jointWorldPosition,joint)
-                    if okPos and pos then
-                        local okProj,px,py=pcall(projectPoint,pos)
-                        if okProj and px and py then
-                            sx=px;sy=py;onScreen=true
-                        end
-                    end
-                end
-                if visual then
-                    visual.Button.Visible=onScreen
-                    if onScreen then
-                        visual.Button.Position=UDim2.fromOffset(math.floor(sx-18+0.5),math.floor(sy-10+0.5))
-                    end
-                    local isSelected=name==selected
-                    visual.Button.BackgroundColor3=isSelected and GOLD or Color3.fromRGB(30,36,58)
-                    visual.Button.TextColor3=isSelected and Color3.fromRGB(24,18,6) or TEXT
-                    visual.Stroke.Color=isSelected and Color3.fromRGB(255,226,156) or Color3.fromRGB(112,126,170)
-                end
-            end
-        end
-    end
     left=tabs["动画"]:AddLeftGroupbox("动画播放器（本机角色）")
     dropdown(left,"animationName","选择动画",R.animationNames or {"Locomotion/Roblox/Wave"})
     toggle(left,"animationLoop","循环播放")
@@ -15060,9 +14296,11 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("通过游戏原生 AnimationManager 播放 CustomAnimation 动画库；关闭 / 卸载 / 重生会停止脚本播放的动画。",true)
     left:AddLabel("仅本地播放不向服务器同步；关闭后动画可能对其他玩家可见并受服务器校验。",true)
     right=tabs["动画"]:AddRightGroupbox("自定义动画")
-    button(right,"编辑动画",function()openCustomAnimEditor()end)
-    right:AddLabel("点击「编辑动画」打开覆盖式可视化编辑器：克隆本机角色放在底板上，直接点击身体关节标记选择，拖动旋转视角，调整角度与时间点并写入关键帧。",true)
-    right:AddLabel("关节、角度、时间轴、时长/速度、循环/预览/播放、删除当前帧与清空全部均在编辑器内；播放/预览与写入仍作用于本机角色。",true)
+    dropdown(right,"customAnimPreset","选择动画",R.customAnimPresets or {"腰部 Y 轴 +90°","腰部 Y 轴 -90°"})
+    toggle(right,"customAnimPlay","动画播放")
+    right:AddLabel("两个固定动画：「腰部 Y 轴 +90°」与「腰部 Y 轴 -90°」，开启开关即播放当前选中的一个。",true)
+    right:AddLabel("只修改腰部（Waist）的 Y 轴旋转（+90° / -90°），X/Z 轴与其他关节均不改动；播放中切换下拉框立即生效。",true)
+    right:AddLabel("关闭开关、「停止全部脚本动画」、重生或卸载时自动停止还原；仅本地角色生效。",true)
     left=tabs["设置"]:AddLeftGroupbox("状态与配置")
     local statusLabel=left:AddLabel("正在读取游戏模块",true)
     text(left,"profileName","配置名称")
@@ -15163,7 +14401,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.13-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.14-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -15176,9 +14414,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
-            customAnimationData="腰部,0,0,0,0;腰部,50,0,25,0;腰部,100,0,0,0;左肩,0,0,0,0;左肩,25,0,0,-70;左肩,50,0,0,-110;左肩,75,0,0,-70;左肩,100,0,0,0;左肘,0,0,0,0;左肘,25,0,0,-35;左肘,50,0,0,-45;左肘,75,0,0,-35;左肘,100,0,0,0",
-            customAnimJoint="腰部",customAnimTime=50,customAnimRotX=0,customAnimRotY=0,customAnimRotZ=0,
-            customAnimDuration=2,customAnimSpeed=1,customAnimLoop=true,customAnimPreview=false,customAnimPlay=false,
+            customAnimPreset="腰部 Y 轴 +90°",customAnimPlay=false,
             orientation=false,orientationAngle=0,orientationMode="玩家本地视角",
             -- v1.4 advanced / aggressive additions (default OFF)
             autoRaid=false,autoSerumBox=false,autoPowerBox=false,autoAirdrop=false,autoBank=false,autoDoor=false,autoCuff=false,
@@ -15319,8 +14555,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             local limits=self.limits and self.limits[name]
             if limits then value=math.clamp(value,limits[1],limits[2]) end
         elseif type(value)=="string" then
-            if name=="customAnimationData" then assert(#value<=8192,"自定义动画数据过长")
-            else assert(#value<=160,"配置文本过长") end
+            assert(#value<=160,"配置文本过长")
             local values=self.values and self.values[name]
             if values then assert(table.find(values,value),"未知选项："..name) end
         end
