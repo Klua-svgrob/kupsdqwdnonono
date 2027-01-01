@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.12-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.13-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -14522,7 +14522,7 @@ return function(R, MakeLibrary, InstallStatus)
             local ok=pcall(function() connect(signal,fn) end)
             return ok
         end
-        local screen=new("ScreenGui",nil,{Name="P832AnimEditor",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=960,Archivable=false})
+        local screen=new("ScreenGui",nil,{Name="P832AnimEditor",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=960,Archivable=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
         screen.Parent=container
         local mousePrevIcon,mousePrevBehavior
         pcall(function() mousePrevIcon=UIS.MouseIconEnabled end)
@@ -14648,6 +14648,7 @@ return function(R, MakeLibrary, InstallStatus)
         local draggingView=false
         local function close()
             if closed then return end
+            if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
             closed=true
             R.customAnimEditorTick=nil
             if R.customAnimEditorClose==close then R.customAnimEditorClose=nil end
@@ -14956,6 +14957,7 @@ return function(R, MakeLibrary, InstallStatus)
         applyToggles()
         R.customAnimEditorTick=function()
             if closed then return end
+            if R.restoreEntryIdentity then pcall(R.restoreEntryIdentity,R) end
             local now=os.clock()
             local st=R.settings
             local current=normalizeJoint()
@@ -15161,7 +15163,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.12-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.13-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -15458,10 +15460,9 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             R.queue.pump()
             if not R.running then break end
             local now=os.clock()
-            local identityRestored=false
             for name,loop in pairs(R.loops) do
                 if now>=loop.At then
-                    if not identityRestored then identityRestored=true;R:restoreEntryIdentity() end
+                    R:restoreEntryIdentity()
                     loop.At=now+loop.Interval
                     local ok,message=pcall(loop.Callback,loop.Interval)
                     if not ok then
