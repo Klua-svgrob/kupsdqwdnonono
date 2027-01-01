@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.15-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.16-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -14346,7 +14346,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"vehicle","启用当前驾驶载具强化")
     slider(left,"vehicleScale","动力 / 最高速度倍率",1,3,2)
     slider(left,"vehicleBrake","制动倍率",1,3,2)
-    slider(left,"vehicleRideHeight","车身高度偏移（格，负=降低）",-0.5,1.5,2)
+    slider(left,"vehicleRideHeight","车身高度偏移（格，负=降低）",-5,5,2)
     local carLabel=left:AddLabel("等待驾驶",true)
     left:AddLabel("车身高度单独生效；动力 / 制动在启用强化时生效。只修改当前驾驶的模拟实例，退出 / 关闭 / F8 还原。",true)
     left=tabs["载具"]:AddLeftGroupbox("独立轮子高度")
@@ -14591,7 +14591,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.15-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.16-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
