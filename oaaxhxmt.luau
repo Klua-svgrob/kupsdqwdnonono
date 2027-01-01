@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.17-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.18-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -9995,6 +9995,218 @@ return function(R)
             if not wantClose then R:restoreCloseDirHooks() end
         end
     end,{"muzzleExtend","muzzlePeek","bulletTeleport"})
+
+    -- ===== Supe Slayer 旋转猛击锁定（v1.17.18） =====
+    -- 源码依据：
+    --   0570 Client/MeleeLeap：只有带 Leap 的招（SupeSlayer 中仅 Skill 旋转猛击有 Leap）会启动；
+    --   MeleeLeap.Start 一进入前摇（0.3s）就启动 FacePointer（OwnerId="HeavyLeap"..N），Land/Finish 时 Stop。
+    --   MeleeLeap 导出未冻结子表 Test（u5.Test = {}），Aim() 优先读 Test.Move（非 nil 时优先于移动输入），
+    --   驱动 u31 转向，进而控制 BodyVelocity 飞跃向量与 FacePointer 瞄准点（Root.Position + u31*40）。
+    --   0962 SupeSlayer.Skill：HitTime=1.31、Leap.Land=1.28、Wave.Point=(0,0,-6.2) 在 Root 正前方，因此
+    --   除喂 Test.Move 外同步保持 Root 水平朝向对准锁定目标（位置与线速度不变），直到落地命中结算完成。
+    local SPIN_SLAM_ITEM="SupeSlayer"
+    local SPIN_SLAM_PREFIX="HeavyLeap"
+
+    local function spinSlamNow(self)
+        if type(self.spinSlamClock)=="function" then
+            local ok,t=pcall(self.spinSlamClock)
+            if ok and C.finite(t) then return t end
+        end
+        return os.clock()
+    end
+
+    local function spinSlamTimings(self)
+        local land,hit=1.28,1.31
+        local rules=self:module("MeleeRules")
+        if type(rules)=="table" and type(rules.Get)=="function" then
+            local ok,spec=pcall(rules.Get,SPIN_SLAM_ITEM)
+            if ok and type(spec)=="table" and type(spec.Skill)=="table" then
+                local sk=spec.Skill
+                if type(sk.Leap)=="table" and C.finite(sk.Leap.Land) and sk.Leap.Land>0 then land=sk.Leap.Land end
+                if C.finite(sk.HitTime) and sk.HitTime>0 then hit=sk.HitTime end
+            end
+        end
+        return land,hit
+    end
+
+    function R:spinSlamWindowActive(character)
+        if not character or type(character.GetAttribute)~="function" then return false end
+        local ok,fp,owner=pcall(function()
+            return character:GetAttribute("FacingPointer"),character:GetAttribute("FacingPointerOwner")
+        end)
+        if not ok or fp~=true or type(owner)~="string" then return false end
+        return owner:sub(1,9)==SPIN_SLAM_PREFIX
+    end
+
+    function R:selectSpinSlamTarget(character,root)
+        local camera=S.Workspace.CurrentCamera
+        if not camera or not root or not root.Position then return nil end
+        local maxRange=tonumber(self.settings.spinSlamLockRange) or 120
+        local cx,cy=400,300
+        if camera.ViewportSize and camera.ViewportSize.X then cx,cy=camera.ViewportSize.X*0.5,camera.ViewportSize.Y*0.5 end
+        local best,bestPixels=nil,math.huge
+        for _,entry in ipairs(self.actors or {}) do
+            local model=type(entry)=="table" and entry.Model or nil
+            local eroot=type(entry)=="table" and (entry.Root or (model and model:FindFirstChild("HumanoidRootPart"))) or nil
+            local hum=type(entry)=="table" and (entry.Humanoid or (model and model:FindFirstChildOfClass("Humanoid"))) or nil
+            local okCandidate=model~=nil and model~=character and model.Parent~=nil and eroot~=nil and hum~=nil
+            if okCandidate and hum.Health~=nil and hum.Health<=0 then okCandidate=false end
+            if okCandidate and type(model.GetAttribute)=="function" then
+                local okDead,dead=pcall(function() return model:GetAttribute("Dead") end)
+                if okDead and dead==true then okCandidate=false end
+            end
+            if okCandidate and self.settings.teamCheck~=false and not entry.NPC and entry.Friendly==true then okCandidate=false end
+            if okCandidate and eroot.Position then
+                local pos=eroot.Position
+                local dx,dy,dz=pos.X-root.Position.X,pos.Y-root.Position.Y,pos.Z-root.Position.Z
+                local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
+                if distance<=maxRange then
+                    local ok,screenPos,onScreen=pcall(function() return camera:WorldToViewportPoint(pos) end)
+                    if ok and screenPos and onScreen~=false and (screenPos.Z==nil or screenPos.Z>0) then
+                        local ox,oy=screenPos.X-cx,screenPos.Y-cy
+                        local pixels=math.sqrt(ox*ox+oy*oy)
+                        if pixels<bestPixels then
+                            bestPixels=pixels
+                            best={Model=model,Root=eroot,Humanoid=hum,NPC=entry.NPC==true,LastPos=pos}
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    function R:clearSpinSlamLock()
+        local state=self.spinSlamLockState
+        self.spinSlamLockState=nil
+        if state and state.TestTable then
+            local ok,current=pcall(function() return state.TestTable.Move end)
+            if ok and current==state.WrittenMove then
+                pcall(function() state.TestTable.Move=state.PreviousMove end)
+            end
+        end
+    end
+
+    function R:stopSpinSlamLock()
+        self:clearSpinSlamLock()
+        self.spinSlamPrevWindow=true
+        return true
+    end
+
+    function R:updateSpinSlamLock()
+        local wasActive=self.spinSlamPrevWindow==true
+        if not self.settings.spinSlamLock then
+            self:clearSpinSlamLock()
+            self.spinSlamPrevWindow=true
+            self.status.SpinSlamLock="已关闭"
+            return
+        end
+        local character,humanoid,root=self:body()
+        local inventory=self:module("Inventory")
+        local equipped=nil
+        if type(inventory)=="table" and type(inventory.GetEquippedItem)=="function" then
+            local ok,item=pcall(function() return inventory.GetEquippedItem() end)
+            if ok then equipped=item end
+        end
+        local activeWindow=false
+        if character and equipped==SPIN_SLAM_ITEM then activeWindow=self:spinSlamWindowActive(character) end
+        local now=spinSlamNow(self)
+        local state=self.spinSlamLockState
+
+        if state and state.Character~=character then
+            self:clearSpinSlamLock()
+            state=nil
+        end
+
+        if state then
+            local elapsed=now-state.StartAt
+            local shouldEnd=false
+            if not activeWindow then
+                if elapsed<state.LandTime-0.1 then
+                    -- 前摇取消 / 没放出来：立即解锁
+                    shouldEnd=true
+                else
+                    -- 已落地（原生 FacePointer.Stop）：把朝向多保持到命中结算时刻后再放开
+                    state.LandedAt=state.LandedAt or now
+                    if now>=math.max(state.LandedAt,state.StartAt+state.HitTime+0.04) then shouldEnd=true end
+                end
+            end
+            if elapsed>=state.HardEndAt then shouldEnd=true end
+            if shouldEnd then
+                self:clearSpinSlamLock()
+                state=nil
+                self.status.SpinSlamLock="已落地解锁 · 下次出招重新选目标"
+            end
+        end
+
+        -- 上升沿（本次旋转猛击开始）：只在这里选一次目标；没找到也建空目标会话，本次中途绝不补选/换目标
+        if state==nil and activeWindow and not wasActive and character and root then
+            local land,hit=spinSlamTimings(self)
+            state={Character=character,StartAt=now,LandTime=land,HitTime=hit,HardEndAt=math.max(land,hit+0.06)+0.85}
+            local ml=self:module("MeleeLeap")
+            if type(ml)=="table" and type(ml.Test)=="table" then
+                state.TestTable=ml.Test
+                state.PreviousMove=ml.Test.Move
+            end
+            state.Target=self:selectSpinSlamTarget(character,root)
+            self.spinSlamLockState=state
+        end
+
+        if state and state.Target then
+            local target=state.Target
+            local liveRoot=target.Root
+            local validModel=false
+            if target.Model then
+                local okP,parent=pcall(function() return target.Model.Parent end)
+                validModel=okP and parent~=nil
+            end
+            if validModel and type(target.Model.FindFirstChild)=="function" then
+                local okR,r=pcall(function() return target.Model:FindFirstChild("HumanoidRootPart") end)
+                if okR and r then liveRoot=r end
+            end
+            if liveRoot and liveRoot.Position then
+                local okPos,p=pcall(function() return liveRoot.Position end)
+                if okPos and p and p.X then target.LastPos=p end
+            end
+            local targetPos=target.LastPos
+            if targetPos and root and root.Position then
+                local dx,dz=targetPos.X-root.Position.X,targetPos.Z-root.Position.Z
+                local flat=math.sqrt(dx*dx+dz*dz)
+                if flat>=0.05 then
+                    local dir=Vector3.new(dx/flat,0,dz/flat)
+                    state.WrittenMove=dir
+                    if state.TestTable then
+                        pcall(function() state.TestTable.Move=dir end)
+                    end
+                    local yaw=math.atan2(-dx,-dz)
+                    pcall(function() root.CFrame=CFrame.new(root.Position)*CFrame.Angles(0,yaw,0) end)
+                    local label="生物"
+                    if target.Model and type(target.Model.Name)=="string" then label=target.Model.Name end
+                    self.status.SpinSlamLock="锁定中（至落地）："..label
+                else
+                    self.status.SpinSlamLock="锁定目标在正上/正下方 · 等待落地"
+                end
+            end
+        elseif state then
+            self.status.SpinSlamLock="本次准星附近无目标 · 本次不锁定至落地"
+        end
+
+        self.spinSlamPrevWindow=activeWindow
+    end
+
+    R:every("combat/spinSlamLock",0.016,function()
+        local ok,err=pcall(R.updateSpinSlamLock,R)
+        if not ok then
+            R:stopSpinSlamLock()
+            error(err,0)
+        end
+    end,{"spinSlamLock"})
+
+    local priorSpinSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorSpinSetting then priorSpinSetting(self,name,value) end
+        if name=="spinSlamLock" and not value then self:stopSpinSlamLock() end
+    end
 end
 
 end)()
@@ -10070,6 +10282,7 @@ return function(R)
         return ok
     end
     function R:stopMotion()
+        if self.clearSpinSlamLock then self:clearSpinSlamLock() end
         self:stopNavigation();self:releaseGroundDrive()
         self.jumpHeld=false;self.jumpAt=nil
         if self.stopWheelHeight then self:stopWheelHeight() end
@@ -11361,6 +11574,11 @@ return function(R)
     function R:updateOrientation()
         local st=self.settings
         if not st.orientation then
+            if self.orientationState or self.orientationBaseYaw then self:stopOrientation() end
+            return
+        end
+        -- 旋转猛击锁定期间完全让出水平朝向（清理 NoFacing/PreRender 连接并保留开关，落地后自动恢复）
+        if self.spinSlamLockState then
             if self.orientationState or self.orientationBaseYaw then self:stopOrientation() end
             return
         end
@@ -14586,6 +14804,15 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"quickSwitch","快速切枪")
     right:AddLabel("切枪时调用原生 GunPresentation.Quick，跳过本机拔枪动画与开火前等待。",true)
     right:AddLabel("只加快本地表现；服务器仍按原规则处理装备请求，不会解除服务器冷却。",true)
+    right=tabs["枪械"]:AddRightGroupbox("旋转猛击锁定")
+    toggle(right,"spinSlamLock","旋转猛击锁定")
+    slider(right,"spinSlamLockRange","锁定最大距离（格）",20,500,0)
+    local spinSlamLabel=right:AddLabel("手持 Supe Slayer 大剑时生效",true)
+    R:every("UI/spinSlamLock",0.15,function()
+        local text=R.status.SpinSlamLock or (R.settings.spinSlamLock and "待命：旋转猛击时锁定准星最近生物" or "已关闭")
+        pcall(function() spinSlamLabel:SetText(text) end)
+    end)
+    right:AddLabel("出招瞬间选一次距离准星最近的存活生物（玩家/NPC，受队伍过滤约束），追踪至旋转猛击落地。",true)
     left=tabs["移动与能力"]:AddLeftGroupbox("7 · 人物移动")
     toggle(left,"speed","独立 WASD 高速移动")
     slider(left,"walkSpeed","地面速度",16,100)
@@ -14878,7 +15105,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.17-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.18-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -14887,7 +15114,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
-            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,
+            infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
             animationPlay=false,animationPause=false,fixedAnimation=false,animationFixedTime=0,
@@ -14912,7 +15139,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     end,task,uiContext)
     R.status.UIContext=uiContext.mode
     local paths={Action="Client/ActionHandler",Aim="Client/Aim",AimProvider="Gameplay/Aim/AimProvider",Guns="Client/Guns",GunDefs="Gameplay/Weapons/Guns",GunPresentation="Gameplay/Weapons/GunPresentation",
-        Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",
+        Gunsmith="Gameplay/Weapons/Gunsmith",Ballistics="Gameplay/Weapons/Ballistics",Bullets="Gameplay/Weapons/Bullets",Inventory="Client/Inventory",MeleeLeap="Client/MeleeLeap",MeleeRules="Gameplay/Combat/Melee",
         AnimationManager="Gameplay/AnimationManager",CustomAnimation="Gameplay/CustomAnimation",
         Network="Networking/Network",
         State="Data/PlayerState",Character="Client/CharacterHandler",Replication="Gameplay/Replication/FullCustomReplication",Stamina="Client/Stamina",StaminaRules="Gameplay/Character/Stamina",TK="Client/Telekinesis",TKRules="Gameplay/Combat/Telekinesis",
@@ -15105,7 +15332,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
     R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","wheelHeight","waterDrive"}
