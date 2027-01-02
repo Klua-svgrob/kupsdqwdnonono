@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.27-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.28-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -17976,9 +17976,9 @@ return function(R, MakeLibrary, InstallStatus)
     end
     local function toggle(box,key,label)
         local object=bind(box:AddToggle("P832_"..key,{Text=label,Default=R.settings[key]}),key)
-        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot" or key=="gearProtect" or key=="shopToolStash" or key=="shopToolSupply" or key=="howitzerGrab") and type(object.AddKeyPicker)=="function" then
+        if (key=="silent" or key=="aim" or key=="trigger" or key=="ragebot" or key=="gearProtect" or key=="shopToolStash" or key=="shopToolSupply" or key=="howitzerGrab" or key=="laserSilent") and type(object.AddKeyPicker)=="function" then
             local picker=object:AddKeyPicker("P832_"..key.."Key",{
-                Default=(key=="trigger") and "Q" or "None",
+                Default=({trigger="Q",silent="F1",ragebot="F2",laserSilent="F3"})[key] or "None",
                 Mode="Toggle",
                 Modes={"Toggle"},
                 SyncToggleState=true,
@@ -18473,7 +18473,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.27-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.28-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
