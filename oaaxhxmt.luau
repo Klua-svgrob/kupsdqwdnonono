@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.31-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.32-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -11546,6 +11546,396 @@ return function(R)
             end
         end
     end
+    -- KILL_AURA_GROUP: 杀戮光环（近战范围光环命中 + 自动挥拳）
+    -- 原生近战源码依据（0800_Melee / 0620_Combat / 0926_Hitbox / 0957_Melee）：
+    --   打玩家：Client Melee.Strike -> CollectTargets 调 Hitbox.new(char) 后实例 :Fire(false)，
+    --           再经 Melee.Reaches 距离/刀轨与 CanHarm 过滤组装候选（原生上限最多 6 个/拳），
+    --           由原生发送 LightStrikeCandidate（原生 InputId / ClientRootCFrame / Grounded）。
+    --   打 NPC：Pedestrians Combat.OnSwing 经 Hitbox.GetScaledSize 算 Near 搜索半径与重叠盒、
+    --           Melee.Reaches 可达性检查，原生按上限循环发送 Pedestrians {A="Strike",...} 与本地击退表现。
+    --   这里仅在本地近战挥拳判定窗口（killAuraMeleeUntil）内通过 ledger 分组临时包装模块表公开函数
+    --   扩大候选与距离判定；不伪造 InputId、不手拼网络包，关闭开关立即 ledger:restore 完全还原。
+    local KA_GROUP="killAura"
+    R.limits=R.limits or {};R.limits.killAuraRange=R.limits.killAuraRange or {3,30}
+    R.values=R.values or {};R.values.killAuraTargets=R.values.killAuraTargets or {"玩家与NPC","仅玩家","仅NPC"}
+    R.killAuraMeleeUntil=R.killAuraMeleeUntil or 0
+
+    local function kaVec(v)
+        if v==nil then return false end
+        local ok,x,y,z=pcall(function() return v.X,v.Y,v.Z end)
+        return ok and C.finite(x) and C.finite(y) and C.finite(z)
+    end
+    local function kaAttr(inst,name)
+        if not inst or type(inst.GetAttribute)~="function" then return nil end
+        local ok,v=pcall(inst.GetAttribute,inst,name)
+        if ok then return v end
+        return nil
+    end
+    local function kaIsModel(m)
+        if m==nil or m==true or m==false then return false end
+        local ok,res=pcall(function() return m:IsA("Model") end)
+        return ok and res==true
+    end
+    local function kaRootOf(model)
+        if model and type(model.FindFirstChild)=="function" then
+            local ok,p=pcall(model.FindFirstChild,model,"HumanoidRootPart")
+            if ok and p and kaVec(p.Position) then return p end
+        end
+        return nil
+    end
+    local function kaAliveModel(model)
+        if not kaIsModel(model) then return false end
+        local okPar,par=pcall(function() return model.Parent end)
+        if not okPar or par==nil then return false end
+        if kaAttr(model,"Dead")==true then return false end
+        local okH,hum=pcall(function() return model:FindFirstChildOfClass("Humanoid") end)
+        if okH and hum then
+            local okHp,hp=pcall(function() return hum.Health end)
+            if okHp and type(hp)=="number" and hp<=0 then return false end
+        end
+        return kaRootOf(model)~=nil
+    end
+    local function kaResolveModules(self)
+        local hb=self:module("Gameplay/Combat/Hitbox")
+        local mr=self:module("MeleeRules")
+        local okHb=type(hb)=="table" and type(hb.new)=="function" and type(hb.Fire)=="function"
+            and type(hb.GetScaledSize)=="function" and type(hb.TestTargetProxyOverlap)=="function"
+        local okMr=type(mr)=="table" and type(mr.Reaches)=="function" and type(mr.Get)=="function"
+        return (okHb and hb or nil),(okMr and mr or nil)
+    end
+
+    -- 独立目标收集（不依赖 R.actors / ESP 开关；直接读 Players 与 Workspace.Entities）
+    function R:killAuraCollect(range,mode)
+        range=tonumber(range) or 12
+        mode=mode or self.settings.killAuraTargets or "玩家与NPC"
+        local character,_,myRoot=self:body()
+        if not character or not myRoot then return {},0 end
+        local myPos=myRoot.Position
+        local playersService=self.Services.Players
+        local found,seen={},{}
+        local function pushModel(model,player,isNPC)
+            if seen[model] or model==character or not kaAliveModel(model) then return end
+            if mode=="仅玩家" and isNPC then return end
+            if mode=="仅NPC" and not isNPC then return end
+            if self.settings.teamCheck~=false and type(self.friendly)=="function" then
+                local okF,f=pcall(self.friendly,self,model,player)
+                if okF and f==true then return end
+            end
+            local root=kaRootOf(model)
+            if not root then return end
+            local dist=(root.Position-myPos).Magnitude
+            if dist<=range then
+                seen[model]=true
+                found[#found+1]={Model=model,Distance=dist}
+            end
+        end
+        local okPs,plist=pcall(function() return playersService:GetPlayers() end)
+        if okPs and type(plist)=="table" then
+            for _,plr in ipairs(plist) do
+                if plr~=self.Player then
+                    local okC,char=pcall(function() return plr.Character end)
+                    if okC and char then pushModel(char,plr,false) end
+                end
+            end
+        end
+        local okE,entities=pcall(function() return self.Services.Workspace:FindFirstChild("Entities") end)
+        if okE and entities and type(entities.GetChildren)=="function" then
+            local okG,kids=pcall(function() return entities:GetChildren() end)
+            if okG and type(kids)=="table" then
+                for _,m in ipairs(kids) do
+                    if kaIsModel(m) then
+                        local okP,owner=pcall(function() return playersService:GetPlayerFromCharacter(m) end)
+                        if not (okP and owner~=nil) then pushModel(m,nil,true) end
+                    end
+                end
+            end
+        end
+        table.sort(found,function(a,b) return a.Distance<b.Distance end)
+        local models={}
+        for i,v in ipairs(found) do models[i]=v.Model end
+        return models,#models
+    end
+
+    -- 视线通畅检查（默认不穿墙；Raycast 不可用或返回空时视为通畅）
+    local function kaLineClear(self,character,fromPos,toPos)
+        local delta=toPos-fromPos
+        local total=delta.Magnitude
+        if not C.finite(total) or total<0.5 then return true end
+        local ws=self.Services.Workspace
+        if type(ws.Raycast)~="function" or type(RaycastParams)~="table" or type(RaycastParams.new)~="function" then return true end
+        local okP,params=pcall(RaycastParams.new)
+        if not okP or type(params)~="table" then return true end
+        pcall(function()
+            if Enum and Enum.RaycastFilterType then params.FilterType=Enum.RaycastFilterType.Exclude end
+            params.FilterDescendantsInstances={character}
+        end)
+        local okR,hit=pcall(function() return ws:Raycast(fromPos + Vector3.new(0,1,0),delta,params) end)
+        if not okR or hit==nil then return true end
+        local okI,inst=pcall(function() return hit.Instance end)
+        if not okI or inst==nil then return true end
+        local okD,dist=pcall(function() return hit.Distance end)
+        if okD and type(dist)=="number" then
+            return dist>=total-2.2
+        end
+        return false
+    end
+
+    local function kaAuraWrapperSet(self,native)
+        local RRef=self
+        local wrapped={}
+        wrapped.new=function(caster,...)
+            local obj=native.new(caster,...)
+            if type(obj)=="table" then
+                obj.Fire=function(inst,flag,...)
+                    local range=tonumber(RRef.settings.killAuraRange) or 12
+                    if RRef.settings.killAura~=true or os.clock()>(RRef.killAuraMeleeUntil or 0) then
+                        return native.Fire(inst,flag,...)
+                    end
+                    local char,_,myRoot=RRef:body()
+                    if not char or not myRoot then return native.Fire(inst,flag,...) end
+                    if inst.Caster~=nil and inst.Caster~=char and inst.Caster~=RRef.Player then
+                        return native.Fire(inst,flag,...)
+                    end
+                    local out,seen={},{}
+                    local function addModel(m)
+                        if kaIsModel(m) and not seen[m] then
+                            seen[m]=true
+                            out[#out+1]=m
+                        end
+                    end
+                    local okN,res=pcall(native.Fire,inst,flag,...)
+                    if okN and type(res)=="table" then
+                        for _,v in pairs(res) do addModel(v) end
+                    end
+                    local extra,_,_=RRef:killAuraCollect(range,RRef.settings.killAuraTargets)
+                    for _,m in ipairs(extra) do addModel(m) end
+                    local myPos=myRoot.Position
+                    if inst._CurrentTargetCFrames==nil then inst._CurrentTargetCFrames={} end
+                    if inst._CurrentHitOrigins==nil then inst._CurrentHitOrigins={} end
+                    local fallbackCF=CFrame.new(myPos.X,myPos.Y,myPos.Z)
+                    for _,m in ipairs(out) do
+                        if inst._CurrentTargetCFrames[m]==nil then
+                            local okP,pv=pcall(function() return m:GetPivot() end)
+                            if okP and pv~=nil then pcall(function() inst._CurrentTargetCFrames[m]=pv end) end
+                        end
+                        if inst._CurrentHitOrigins[m]==nil then
+                            pcall(function() inst._CurrentHitOrigins[m]=inst.Root or fallbackCF end)
+                        end
+                    end
+                    local function distOf(m)
+                        local r=kaRootOf(m)
+                        if r and kaVec(r.Position) then return (r.Position-myPos).Magnitude end
+                        return math.huge
+                    end
+                    table.sort(out,function(a,b) return distOf(a)<distOf(b) end)
+                    return out
+                end
+            end
+            return obj
+        end
+        wrapped.GetScaledSize=function(caster,size,...)
+            if RRef.settings.killAura==true and os.clock()<(RRef.killAuraMeleeUntil or 0) and kaVec(size) then
+                local char=RRef.Player.Character
+                local mine=(char~=nil and caster==char) or (type(caster)=="table" and char~=nil and caster.Caster==char)
+                if mine then
+                    local range=math.clamp(tonumber(RRef.settings.killAuraRange) or 12,3,30)
+                    local expanded=Vector3.new(range*2,range*2,range*2)
+                    RRef.killAuraExpandedSize=expanded
+                    return expanded
+                end
+            end
+            return native.GetScaledSize(caster,size,...)
+        end
+        wrapped.TestTargetProxyOverlap=function(centerCF,size,targetCF,...)
+            if RRef.settings.killAura==true and os.clock()<(RRef.killAuraMeleeUntil or 0) and kaVec(size) then
+                local range=math.clamp(tonumber(RRef.settings.killAuraRange) or 12,3,30)
+                local exp=RRef.killAuraExpandedSize
+                local isExpanded=(exp~=nil and size==exp) or math.abs(size.X-range*2)<0.01
+                if isExpanded and targetCF and kaVec(targetCF.Position) then
+                    local _,_,myRoot=RRef:body()
+                    if myRoot and (targetCF.Position-myRoot.Position).Magnitude<=range then
+                        return true
+                    end
+                end
+            end
+            return native.TestTargetProxyOverlap(centerCF,size,targetCF,...)
+        end
+        wrapped.Reaches=function(rootCF,targetCF,spec,...)
+            local okN,r1,r2=pcall(native.Reaches,rootCF,targetCF,spec,...)
+            if okN and r1==true then return r1,r2 end
+            if RRef.settings.killAura~=true or os.clock()>(RRef.killAuraMeleeUntil or 0) then
+                if okN then return r1,r2 end
+                return native.Reaches(rootCF,targetCF,spec,...)
+            end
+            local char,_,myRoot=RRef:body()
+            if not char or not myRoot or not rootCF or not kaVec(rootCF.Position) or not targetCF or not kaVec(targetCF.Position) then
+                if okN then return r1,r2 end
+                return false,nil
+            end
+            local range=math.clamp(tonumber(RRef.settings.killAuraRange) or 12,3,30)
+            local originPos=rootCF.Position
+            local targetPos=targetCF.Position
+            local myPos=myRoot.Position
+            if (originPos-myPos).Magnitude<=6 and (targetPos-myPos).Magnitude<=range and kaLineClear(RRef,char,originPos,targetPos) then
+                return true,nil
+            end
+            return false,nil
+        end
+        return wrapped
+    end
+
+    function R:syncKillAuraHooks()
+        local hb,mr=kaResolveModules(self)
+        if not hb or not mr then return false end
+        local frozen=type(table.isfrozen)=="function"
+        if frozen and (table.isfrozen(hb) or table.isfrozen(mr)) then return false end
+        if self.ledger.Groups[KA_GROUP] then
+            local w=self.killAuraWrappers
+            local intact=w and hb.new==w.new and hb.GetScaledSize==w.GetScaledSize
+                and hb.TestTargetProxyOverlap==w.TestTargetProxyOverlap and mr.Reaches==w.Reaches
+            if intact and self.killAuraPatchedHb==hb and self.killAuraPatchedMelee==mr and self.ledger:owned(KA_GROUP) then
+                return true
+            end
+            if not self.ledger:owned(KA_GROUP) then
+                self:issue(KA_GROUP,"杀戮光环接口所有权改变，暂不覆盖")
+                return false
+            end
+            self.ledger:restore(KA_GROUP)
+        end
+        local native={new=hb.new,Fire=hb.Fire,GetScaledSize=hb.GetScaledSize,TestTargetProxyOverlap=hb.TestTargetProxyOverlap,Reaches=mr.Reaches}
+        local wrappers=kaAuraWrapperSet(self,native)
+        self.killAuraWrappers=wrappers
+        local ok,err=pcall(function()
+            self:patch(KA_GROUP,hb,"new",wrappers.new)
+            self:patch(KA_GROUP,hb,"GetScaledSize",wrappers.GetScaledSize)
+            self:patch(KA_GROUP,hb,"TestTargetProxyOverlap",wrappers.TestTargetProxyOverlap)
+            self:patch(KA_GROUP,mr,"Reaches",wrappers.Reaches)
+        end)
+        if not ok then
+            self.ledger:restore(KA_GROUP)
+            self:issue(KA_GROUP,tostring(err))
+            return false
+        end
+        self.killAuraPatchedHb,self.killAuraPatchedMelee=hb,mr
+        return true
+    end
+
+    function R:releaseKillAuraSwing()
+        local held=self.killAuraSwingHeld
+        self.killAuraSwingHeld=nil
+        self.killAuraReleaseAt=0
+        if held then
+            local handler=self:module("Action")
+            if type(handler)=="table" and type(handler.FireInputAction)=="function" then
+                pcall(handler.FireInputAction,held,false,{Source="Synthetic",SourceId="Place832Obs:killAura"})
+            end
+        end
+    end
+
+    function R:releaseKillAuraSwingIfDue()
+        if self.killAuraSwingHeld and os.clock()>=(self.killAuraReleaseAt or 0) then
+            self:releaseKillAuraSwing()
+        end
+    end
+
+    function R:stopKillAura()
+        self.killAuraMeleeUntil=0
+        self.killAuraExpandedSize=nil
+        self.killAuraNextSwing=0
+        self.killAuraTargetCount=0
+        self:releaseKillAuraSwing()
+        if self.ledger.Groups[KA_GROUP] then self.ledger:restore(KA_GROUP) end
+        self.killAuraPatchedHb,self.killAuraPatchedMelee=nil,nil
+        self.killAuraWrappers=nil
+        self.killAuraStatusText="杀戮光环未开启"
+    end
+
+    local function kaCurrentMeleeSpec(self,mr)
+        local inv=self:module("Inventory")
+        if type(inv)~="table" or type(inv.GetEquippedItem)~="function" then return nil end
+        local okI,item=pcall(function() return inv.GetEquippedItem() end)
+        if not okI or item==nil then return nil end
+        local okG,spec=pcall(mr.Get,item)
+        if okG and type(spec)=="table" then return spec,item end
+        return nil,item
+    end
+
+    function R:updateKillAura()
+        local st=self.settings
+        if st.killAura~=true then
+            if self.ledger.Groups[KA_GROUP] or self.killAuraSwingHeld then self:stopKillAura() end
+            return
+        end
+        local character,_,myRoot=self:body()
+        if not character or not myRoot or self.unloading then
+            self.killAuraMeleeUntil=0
+            self:releaseKillAuraSwing()
+            self.killAuraStatusText="杀戮光环：角色未就绪"
+            return
+        end
+        self:releaseKillAuraSwingIfDue()
+        if self:blocked() then
+            self.killAuraMeleeUntil=0
+            self:releaseKillAuraSwing()
+            self.killAuraStatusText="杀戮光环 · 菜单打开或窗口未聚焦，已暂停生效"
+            return
+        end
+        local hooked=self:syncKillAuraHooks()
+        local range=math.clamp(tonumber(st.killAuraRange) or 12,3,30)
+        local mode=st.killAuraTargets or "玩家与NPC"
+        local _,count=self:killAuraCollect(range,mode)
+        self.killAuraTargetCount=count
+        local _,mr=kaResolveModules(self)
+        if not hooked or not mr then
+            self.killAuraStatusText="杀戮光环：等待近战命中模块加载"
+            return
+        end
+        local handler=self:module("Action")
+        local hasHandler=type(handler)=="table" and type(handler.FireInputAction)=="function"
+        local clock=os.clock()
+        local spec=kaCurrentMeleeSpec(self,mr)
+        if spec and st.killAuraAuto==false and type(self.Services.Input.IsMouseButtonPressed)=="function" and Enum and Enum.UserInputType then
+            local okMb,down=pcall(function() return self.Services.Input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end)
+            if okMb and down then
+                self.killAuraMeleeUntil=math.max(self.killAuraMeleeUntil or 0,clock+0.45)
+            end
+        end
+        -- 自动挥拳：仅当前装备被原生 Melee.Get 识别为近战招式时才触发，持枪绝不自动开火
+        if st.killAuraAuto~=false and spec and hasHandler and count>0 then
+            if self.killAuraSwingHeld==nil and clock>=(self.killAuraNextSwing or 0) then
+                if pcall(handler.FireInputAction,"PrimaryAttack",true,{Source="Synthetic",SourceId="Place832Obs:killAura"}) then
+                    self.killAuraSwingHeld="PrimaryAttack"
+                    self.killAuraReleaseAt=clock+0.08
+                    self.killAuraNextSwing=clock+0.34
+                    self.killAuraMeleeUntil=clock+0.45
+                end
+            end
+        end
+        if count>0 then
+            self.killAuraStatusText=string.format("杀戮光环生效中 · 范围内 %d 个目标（半径 %d）",count,range)
+        else
+            self.killAuraStatusText=string.format("杀戮光环待命 · 半径 %d 内暂无目标",range)
+        end
+    end
+
+    R:every("combat/killAura",0.06,function()
+        pcall(R.restoreEntryIdentity,R)
+        local ok=pcall(R.updateKillAura,R)
+        if not ok then R:stopKillAura() end
+    end,{"killAura"})
+
+    local priorKillAuraSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorKillAuraSetting then priorKillAuraSetting(self,name,value) end
+        if name=="killAura" then
+            if not value then
+                self:stopKillAura()
+            else
+                self.killAuraNextSwing=0
+                pcall(self.updateKillAura,self)
+            end
+        end
+    end
 end
 
 end)()
@@ -18413,6 +18803,10 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"smartTarget","智能目标优先级（残血 / 倒地 / 被铐 / 通缉 / 能力者）")
     toggle(right,"autoThrow","投掷物自动瞄准与投掷")
     toggle(right,"autoCombo","自动近战连招 / 重击 / 踩踏")
+    toggle(right,"killAura","杀戮光环")
+    toggle(right,"killAuraAuto","光环自动挥拳")
+    slider(right,"killAuraRange","光环范围",3,30)
+    dropdown(right,"killAuraTargets","光环目标",{"玩家与NPC","仅玩家","仅NPC"})
     toggle(right,"infiniteAmmo","自动换弹 / 弹药加速（本地尝试）")
     right:AddLabel("显示对象范围由视觉页的玩家 / NPC 选项控制；自动刷 NPC 只选择 NPC。",true)
     right:AddLabel("投掷按前进速度与重力估算落点；无限弹药为服务端判定留余地。",true)
@@ -18833,7 +19227,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.31-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.32-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -18854,7 +19248,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             autoEscape=false,autoMugging=false,autoExit=false,advRange=12,lootPriority=false,autoSafes=false,
             lockpickPerfect=false,pocketPerfect=false,testFlags=false,skillNoCooldown=false,
             autoPowers=false,autoCloak=false,autoTrain=false,autoSilk=false,teleportAim=false,skillSilentAim=false,flightUseGear=false,powerRange=80,
-            autoThrow=false,autoCombo=false,infiniteAmmo=false,smartTarget=false,
+            autoThrow=false,autoCombo=false,killAura=false,killAuraAuto=true,killAuraRange=12,killAuraTargets="玩家与NPC",infiniteAmmo=false,smartTarget=false,
             zeroGunSway=false,weaponDamageScale=1,weaponHeadScale=1,weaponPierce=0,weaponProjectileScale=1,weaponPelletScale=1,weaponRangeScale=1,
             autoVehicle=false,autoDrive=false,autoDriveMode="任务 / 撤离 / 巡逻",driftAssist=false,driftMinSpeed=25,threatPanel=false,threatRange=120,
             autoCut=false,
@@ -19060,18 +19454,18 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.laserSilentTargets={"玩家与NPC","仅玩家","仅NPC"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.laserSilentTargets={"玩家与NPC","仅玩家","仅NPC"};R.values.killAuraTargets={"玩家与NPC","仅玩家","仅NPC"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","clipEscape","emergencyEscape","tk","laser","laserSilent","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
+        "autoThrow","autoCombo","killAura","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","stopClipEscape","stopEmergencyEscape","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor","stopLaserSilent"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopKillAura","stopWaterDrive","stopNoFallOff","stopClipEscape","stopEmergencyEscape","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor","stopLaserSilent"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
