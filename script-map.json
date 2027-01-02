@@ -40,10 +40,10 @@
       "file": "oaaxhxmt.luau",
       "local_path": "D:\\.AI\\roblox\\hack2\\place-83200528182906-zenth.lua",
       "first_commit": "07b43d1b389a7f0c0c9de054e4ee0a8c3b9c43b3",
-      "version": "1.17.30-zenth",
-      "sha256": "f13f953e3cdba9f5d9a6fc1b0a560a0a216f33a700a64a7fd72549f512fbd801",
-      "last_commit": "7a98f9fe7476098a49b655a788ed39ec463f4dea",
-      "updated_at": "2027-01-02T13:13:27+08:00"
+      "version": "1.17.31-zenth",
+      "sha256": "f51dd73e055c6b24d041de2d4405953bf7eec37b30c282fe4f8c5c991b4b4491",
+      "last_commit": "3d48bec5a95a4de5a8e7e5f4545cf90805c3fc0d",
+      "updated_at": "2027-01-02T13:16:41+08:00"
     },
     {
       "id": "roblox-game-mcp-bridge",
