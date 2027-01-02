@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.33-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.34-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -19083,8 +19083,8 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("规则说明：死亡掉落由服务器判定，本地改属性挡不住服务器掉装。本功能叠加游戏原生 4 层机制尽量保住：①原生保险投保（Platinum 档死亡直接留身上；低档死后进理赔区自动领回）②自家房产仓库（存进去绝不掉，人在仓库旁才生效）③死亡前快照 + 地上掉落自动拾回 ④重生后自动重穿甲/头/包、拿回原枪（你手动切枪后立即停手不抢控制）。",true)
     left:AddLabel("服务端硬性限制：Mythic 神话装备（如 Supe Slayer）禁止投保且不可存仓库；Session/职业/初始/套装物品不可投保；保额上限分档位 Basic $4000 / Silver $10000 / Gold $25000 / Platinum $40000，理赔格上限 20；保费约为估值 20% 扣现金/银行余额；战斗中（CombatTag）禁止投保与领理赔；掉在地上被他人先捡走的装备无法追回。手动按钮均支持总开关关闭时单独使用。",true)
     right=tabs["自动化"]:AddRightGroupbox("装备保护（防死亡掉落）")
-    toggle(right,"gearProtect","装备保护（总开关：死亡保装备/拾回/重穿/仓库）")
-    toggle(right,"gearProtectInsure","自动投保（独立生效 · 自动投保可保装备并领理赔）")
+    toggle(right,"gearProtect","装备保护（死亡保装备）")
+    toggle(right,"gearProtectInsure","自动投保可保装备（原生保险）")
     slider(right,"gearProtectBudget","单次投保预算上限（$）",0,100000,0)
     dropdown(right,"gearProtectRangeMode","保险/仓库请求范围",{"靠近 NPC/仓库才发","尝试远程请求"})
     toggle(right,"gearProtectCollect","自动领取保险理赔装备")
@@ -19237,7 +19237,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.33-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.34-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
