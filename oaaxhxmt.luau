@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.29-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.30-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -11628,6 +11628,7 @@ return function(R)
         if self.stopWaterDrive then self:stopWaterDrive() end
         if self.stopNoFallOff then self:stopNoFallOff() end
         if self.stopClipEscape then self:stopClipEscape() end
+        if self.stopEmergencyEscape then self:stopEmergencyEscape() end
     end
     local function manualDirection(camera)
         local forward=(rawHeld(Enum.KeyCode.W) and 1 or 0)-(rawHeld(Enum.KeyCode.S) and 1 or 0)
@@ -13104,8 +13105,7 @@ return function(R)
             pcall(R.stopOrientation,R)
         end
     end,{"orientation","orientationMode"})
-    -- CLIP_ESCAPE_GROUP: root -> world-down raycast, disable hit ground CanCollide locally so the
-    -- server treats the fall as accidental clipping and respawns the player at a random spot.
+    -- CLIP_ESCAPE_GROUP: root -> world-down raycast + catch platform 8 studs below the suit sole.
     local function clipBodyPart(inst)
         local node=inst
         for _=1,6 do
@@ -13122,26 +13122,118 @@ return function(R)
         end
         return false
     end
+    local function clipChildren(node)
+        local ok,list=pcall(function() return node:GetChildren() end)
+        if ok and type(list)=="table" then return list end
+        local out={}
+        if type(node.Children)=="table" then
+            for _,child in pairs(node.Children) do out[#out+1]=child end
+        end
+        return out
+    end
+    local function soleBottomY(part)
+        local okPos,pos=pcall(function() return part.Position end)
+        if not okPos or not pos then return nil end
+        local okSize,sz=pcall(function() return part.Size end)
+        local fallbackY=pos.Y-((okSize and sz and tonumber(sz.Y)) and (sz.Y/2) or 0.15)
+        local okCF,cf=pcall(function() return part.CFrame end)
+        if okCF and cf and cf.UpVector and sz then
+            local hy=(math.abs(cf.RightVector.Y)*sz.X+math.abs(cf.UpVector.Y)*sz.Y+math.abs(cf.LookVector.Y)*sz.Z)/2
+            return pos.Y-hy
+        end
+        return fallbackY
+    end
+    local function collectNamedSoles(node,extraOnly,out)
+        for _,child in ipairs(clipChildren(node)) do
+            local cls=nil
+            pcall(function() cls=child.ClassName end)
+            if cls=="Tool" or cls=="Accessory" then
+                -- skip held tools / accessories
+            else
+                local name=tostring(child.Name or "")
+                local okP,pos=pcall(function() return child.Position end)
+                if okP and pos and (child.CanCollide~=nil or cls=="Part" or cls=="MeshPart") then
+                    if name:find("Foot",1,true) then out[#out+1]=soleBottomY(child) end
+                end
+                collectNamedSoles(child,false,out)
+            end
+        end
+    end
+    local function clipSoleY(character,rootPos)
+        local suit=nil
+        pcall(function() suit=character:FindFirstChild("Suit") end)
+        if suit then
+            local vals={}
+            collectNamedSoles(suit,false,vals)
+            local minY=nil
+            for _,y in ipairs(vals) do if y and (not minY or y<minY) then minY=y end end
+            if minY then return minY end
+        end
+        local rootName={HumanoidRootPart=true,CollisionPart=true}
+        local function scanBody(node)
+            local minY=nil
+            for _,child in ipairs(clipChildren(node)) do
+                local cls=nil
+                pcall(function() cls=child.ClassName end)
+                if cls=="Tool" or cls=="Accessory" then
+                    -- skip
+                else
+                    local name=tostring(child.Name or "")
+                    if name:find("Foot",1,true) and not rootName[name] then
+                        local y=soleBottomY(child)
+                        if y and (not minY or y<minY) then minY=y end
+                    end
+                    local sub=scanBody(child)
+                    if sub and (not minY or sub<minY) then minY=sub end
+                end
+            end
+            return minY
+        end
+        local bodyMin=scanBody(character)
+        if bodyMin then return bodyMin end
+        return (rootPos and rootPos.Y or 0)-3.007
+    end
+    local function createClipPlatform(character,rootPos,soleY)
+        local platform=Instance.new("Part")
+        platform.Name="Part"
+        platform.Size=Vector3.new(10,0.25,10)
+        platform.CFrame=CFrame.new(rootPos.X,soleY-8-0.125,rootPos.Z)
+        platform.Anchored=true
+        platform.CanCollide=true
+        platform.CanTouch=false
+        platform.CanQuery=false
+        pcall(function() platform.CastShadow=false end)
+        platform.Transparency=1
+        pcall(function() platform.Material=Enum.Material.SmoothPlastic end)
+        platform.Parent=S.Workspace
+        return platform
+    end
     function R:restoreClipCollisions()
         local state=self.clipEscapeState
-        if not state or not state.Changed then return true end
+        if not state then return 0 end
         local restored=0
-        for part,oldValue in pairs(state.Changed) do
-            if part~=nil then
-                pcall(function()
-                    if part.Parent~=nil and part.CanCollide==false then
-                        part.CanCollide=oldValue
-                        restored+=1
-                    end
-                end)
+        if state.Changed then
+            for part,oldValue in pairs(state.Changed) do
+                if part~=nil then
+                    pcall(function()
+                        if part.Parent~=nil and part.CanCollide==false then
+                            part.CanCollide=oldValue
+                            restored+=1
+                        end
+                    end)
+                end
             end
         end
         state.Changed={}
         return restored
     end
-    local function finishClipEscape(self,reason)
-        self:restoreClipCollisions()
-        self.clipEscapeState=nil
+    local function destroyClipPlatform(state)
+        if not state then return end
+        local p=state.Platform
+        state.Platform=nil
+        if p then pcall(function() p:Destroy() end) end
+    end
+    local function closeClipSwitch(self,reason)
         if self.settings.clipEscape then
             self.settings.clipEscape=false
             self.pendingControls=self.pendingControls or {}
@@ -13153,15 +13245,21 @@ return function(R)
         self.status.ClipEscape=reason
     end
     function R:stopClipEscape()
-        local had= self.clipEscapeState~=nil or self.settings.clipEscape
+        local state=self.clipEscapeState
+        local character=self.Player.Character
         self:restoreClipCollisions()
         self.clipEscapeState=nil
-        if had then
-            local pickers=self.keybindPickers
-            local picker=pickers and pickers.clipEscape
-            if picker then pcall(function() picker.State=false end) end
+        local curSoleY=nil
+        if state and state.OriginFootY and character and character==state.Character then
+            curSoleY=clipSoleY(character,state.OriginPos)
         end
-        self.status.ClipEscape=nil
+        destroyClipPlatform(state)
+        -- If the player is still underground when turning the feature off, lift them back to the original ground.
+        if state and state.OriginFootY and curSoleY and curSoleY<state.OriginFootY-2 then
+            local lift=state.OriginFootY-curSoleY+0.5
+            pcall(function() character:PivotTo(character:GetPivot()+Vector3.new(0,lift,0)) end)
+        end
+        closeClipSwitch(self,nil)
     end
     local function carveOnce(self)
         local state=self.clipEscapeState
@@ -13177,6 +13275,7 @@ return function(R)
         pcall(function() params.RespectCanCollide=true end)
         pcall(function() params.IgnoreWater=true end)
         local exclude={character}
+        if state.Platform then exclude[#exclude+1]=state.Platform end
         local down=Vector3.new(0,-40,0)
         for _=1,8 do
             params.FilterDescendantsInstances=exclude
@@ -13186,8 +13285,8 @@ return function(R)
             local okCol,canCollide=pcall(function() return inst.CanCollide end)
             if not okCol then break end
             table.insert(exclude,inst)
-            if clipBodyPart(inst) then
-                -- Never touch player/NPC body parts; keep raycasting past them.
+            if inst==state.Platform or clipBodyPart(inst) then
+                -- Never touch own catch platform or living body parts.
             elseif canCollide==true then
                 if state.Changed[inst]==nil then state.Changed[inst]=true end
                 pcall(function() inst.CanCollide=false end)
@@ -13195,7 +13294,9 @@ return function(R)
         end
     end
     function R:syncClipEscape()
+        local oldState=self.clipEscapeState
         self:restoreClipCollisions()
+        destroyClipPlatform(oldState)
         self.clipEscapeState=nil
         local character=self.Player.Character
         local root=nil
@@ -13203,10 +13304,14 @@ return function(R)
         if not character or not root or root.Position==nil then
             error("角色根部未就绪，无法向下探测地面",0)
         end
-        local clock=os.clock()
-        self.clipEscapeState={Changed={},OriginPos=root.Position,Character=character,StartClock=clock,LastCarveAt=clock,Dropped=false}
+        local soleY=clipSoleY(character,root.Position)
+        local platform=createClipPlatform(character,root.Position,soleY)
+        self.clipEscapeState={
+            Changed={},OriginPos=root.Position,OriginFootY=soleY,Character=character,
+            StartClock=os.clock(),Platform=platform,
+        }
         carveOnce(self)
-        self.status.ClipEscape="已关闭脚下地面碰撞，坠落等待服务端随机重生…"
+        self.status.ClipEscape="穿地保护中：已在鞋底下方 8 studs 放接人平台；飞回地面自动收尾，再按 F4 恢复原地面"
         return true
     end
     function R:stepClipEscape()
@@ -13225,39 +13330,49 @@ return function(R)
         end
         local character=self.Player.Character
         if not character or (state.Character and character~=state.Character) then
-            finishClipEscape(self,"角色已更换，地面碰撞已恢复")
+            self:restoreClipCollisions()
+            destroyClipPlatform(state)
+            self.clipEscapeState=nil
+            closeClipSwitch(self,"角色已重置，穿地保护已清理")
             return
         end
         local okRoot,root=pcall(function() return character:FindFirstChild("HumanoidRootPart") end)
-        if not okRoot or not root then
-            finishClipEscape(self,"角色重生中，地面碰撞已恢复")
+        if not okRoot or not root or root.Position==nil then
+            self:restoreClipCollisions()
+            destroyClipPlatform(state)
+            self.clipEscapeState=nil
+            closeClipSwitch(self,"角色重生，穿地保护已清理")
             return
         end
-        local okPos,pos=pcall(function() return root.Position end)
-        if not okPos or not pos then return end
-        local ox,oy,oz=state.OriginPos.X,state.OriginPos.Y,state.OriginPos.Z
-        local dx,dz=pos.X-ox,pos.Z-oz
-        local horiz=math.sqrt(dx*dx+dz*dz)
-        local drop=oy-pos.Y
-        if drop>=24 then state.Dropped=true end
+        local curSoleY=clipSoleY(character,root.Position)
+        local clock=os.clock()
         local humanoid=nil
         pcall(function() humanoid=character:FindFirstChildOfClass("Humanoid") end)
         if humanoid and type(humanoid.Health)=="number" and humanoid.Health<=0 then
-            finishClipEscape(self,"角色已重置，地面碰撞已恢复")
+            self:restoreClipCollisions()
+            destroyClipPlatform(state)
+            self.clipEscapeState=nil
+            closeClipSwitch(self,"角色已重置，地面碰撞已恢复")
             return
         end
-        if state.Dropped and (pos.Y>oy-12 or horiz>80) then
-            finishClipEscape(self,"已触发随机重生，地面碰撞已恢复")
+        -- Player flew/jumped back up to ground level on their own -> clean up without moving them.
+        if clock-state.StartClock>1.2 and curSoleY and state.OriginFootY and curSoleY>=state.OriginFootY-1.5 then
+            self:restoreClipCollisions()
+            destroyClipPlatform(state)
+            self.clipEscapeState=nil
+            closeClipSwitch(self,"已回到地面，接人平台与地面碰撞已恢复")
             return
         end
-        local clock=os.clock()
-        if clock-state.StartClock>15 then
-            finishClipEscape(self,"穿地超时（15 秒），已恢复地面碰撞")
+        if clock-state.StartClock>30 then
+            self:stopClipEscape()
+            self.status.ClipEscape="穿地保护超时（30 秒），已恢复原地面并拉回"
             return
         end
-        if clock-(state.LastCarveAt or 0)>=0.25 then
-            state.LastCarveAt=clock
-            carveOnce(self)
+        if state.Platform then
+            local okParent,parent=pcall(function() return state.Platform.Parent end)
+            if not okParent or parent==nil then
+                state.Platform=createClipPlatform(character,root.Position,state.OriginFootY or curSoleY)
+            end
         end
     end
     R:every("motion/clipEscape",0.1,function()
@@ -13267,6 +13382,51 @@ return function(R)
             R:off("clipEscape","穿地重生异常已关闭并恢复碰撞："..tostring(message))
         end
     end,{"clipEscape"})
+
+    -- EMERGENCY_CLIP_SAVE: watch Health < MaxHealth/8 -> auto-enable clipEscape and teleport down 5 studs.
+    function R:stopEmergencyEscape()
+        self.emergencyCooldownUntil=nil
+        self.status.EmergencyEscape=nil
+    end
+    function R:stepEmergencyEscape()
+        if not self.settings.emergencyEscape then return end
+        if self.clipEscapeState then return end
+        local clock=os.clock()
+        if self.emergencyCooldownUntil and clock<self.emergencyCooldownUntil then return end
+        local character=self.Player.Character
+        if not character then return end
+        local humanoid=nil
+        pcall(function() humanoid=character:FindFirstChildOfClass("Humanoid") end)
+        if not humanoid then return end
+        local hp=tonumber(humanoid.Health)
+        local maxHp=tonumber(humanoid.MaxHealth)
+        if not hp or not maxHp or maxHp<=0 then return end
+        if hp<maxHp/8 then
+            self.settings.clipEscape=true
+            local ok,message=pcall(self.syncClipEscape,self)
+            if not ok then
+                self.settings.clipEscape=false
+                self:stopClipEscape()
+                self.emergencyCooldownUntil=clock+5
+                self:off("emergencyEscape","自动紧急救命穿地失败："..tostring(message))
+                return
+            end
+            self.pendingControls=self.pendingControls or {}
+            self.pendingControls.clipEscape=true
+            local picker=self.keybindPickers and self.keybindPickers.clipEscape
+            if picker then pcall(function() picker.State=true end) end
+            local okTP,tpErr=pcall(function()
+                character:PivotTo(character:GetPivot()+Vector3.new(0,-5,0))
+            end)
+            self.emergencyCooldownUntil=clock+5
+            self.status.EmergencyEscape="已触发紧急救命：低血量自动穿地并向下传送 5 studs"
+            self.status.ClipEscape="自动紧急救命已触发：接人平台在鞋底下方 8 studs；飞回地面或按 F4 恢复原地面"
+        end
+    end
+    R:every("motion/emergencyEscape",0.08,function()
+        local ok,message=pcall(R.stepEmergencyEscape,R)
+        if not ok then R:issue("motion/emergencyEscape",tostring(message)) end
+    end,{"emergencyEscape"})
     local priorSetting=R.onSetting
     R.onSetting=function(self,name,value)
         if priorSetting then priorSetting(self,name,value) end
@@ -13297,6 +13457,9 @@ return function(R)
             else
                 self:stopClipEscape()
             end
+        elseif name=="emergencyEscape" then
+            self.emergencyCooldownUntil=nil
+            self.status.EmergencyEscape=value and "自动紧急救命待命：血量低于 1/8 自动穿地并下传 5 studs" or nil
         elseif name=="orientation" then
             if value then
                 local ok,message=pcall(self.updateOrientation,self)
@@ -18289,6 +18452,7 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"bhop","按住空格连续跳跃")
     toggle(left,"infiniteStamina","无限体力（客户端锁满）")
     toggle(left,"clipEscape","穿地重生")
+    toggle(left,"emergencyEscape","自动紧急救命")
     left:AddLabel("人物移动不调用游戏加速技能；导航独立跟随路径点。",true)
     left=tabs["移动与能力"]:AddLeftGroupbox("自定义朝向")
     toggle(left,"orientation","朝向")
@@ -18648,7 +18812,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.29-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.30-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -18657,7 +18821,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
             tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,laserSilent=false,laserSilentRange=220,laserSilentTargets="玩家与NPC",vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
-            infiniteStamina=false,clipEscape=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
+            infiniteStamina=false,clipEscape=false,emergencyEscape=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
             shopToolStash=false,shopToolSupply=false,shopToolDoRefill=true,shopToolDoRepair=true,shopToolRange=10,shopToolBudget=10000,
             profileName="默认",profileChoice="默认",showKeybinds=false,fpsBoost=false,
             animationName="Locomotion/Roblox/Dance 1/1",animationLoop=true,animationSpeed=1,animationFade=0.1,animationPriority="Action4",animationLocalOnly=true,
@@ -18876,7 +19040,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
     R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.laserSilentTargets={"玩家与NPC","仅玩家","仅NPC"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","clipEscape","tk","laser","laserSilent","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","clipEscape","emergencyEscape","tk","laser","laserSilent","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
@@ -18886,7 +19050,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","stopClipEscape","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor","stopLaserSilent"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","stopClipEscape","stopEmergencyEscape","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor","stopLaserSilent"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
