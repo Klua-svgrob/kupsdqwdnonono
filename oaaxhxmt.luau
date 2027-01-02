@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.25-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.26-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -11278,6 +11278,244 @@ return function(R)
     -- Clean any orphaned Payload corridor GUIs left by v1.17.22 immediately on load.
     pcall(function() R:cleanupOrphanedPayloadPreview() end)
 
+
+    -- Independent Homelander / LaserEyes silent aim (right arm -> left arm -> head).
+    -- Wraps only Shared/VFX/LaserEyes module-table field `Cast` (verified non-frozen in
+    -- the live client) via the project ledger. Both `Client.LaserEyes.Send` and VFX
+    -- `StepContact` resolve `Cast` through the module table on each call, so native
+    -- Cast computes the real ray hit, native `Contacts` collects it, and native `Claim`
+    -- fills R (players) / Z (Pedestrians), H, L, Q, E and afterburn itself. We never
+    -- touch Network.Send, never forge LaserAim packets and never rotate the camera.
+    local LASER_SILENT_GROUP="laserSilent"
+    local function lsVec(v)
+        if v==nil or (type(v)~="table" and type(v)~="vector") then return false end
+        local ok,x,y,z=pcall(function() return v.X,v.Y,v.Z end)
+        return ok and type(x)=="number" and type(y)=="number" and type(z)=="number"
+    end
+
+    local LASER_SILENT_GROUPS={
+        {label="右臂",names={"RightUpperArm","RightLowerArm","RightHand"}},
+        {label="左臂",names={"LeftUpperArm","LeftLowerArm","LeftHand"}},
+        {label="头部",names={"Head"}},
+    }
+
+    local function resolveLaserSilentVFX(self)
+        if self.laserVFXOverride then return self.laserVFXOverride end
+        local cache=self.laserVFXCache
+        if cache and cache.Value then return cache.Value end
+        local rs=self.Services.RS
+        local shared=rs and rs:FindFirstChild("Shared")
+        local folder=shared and shared:FindFirstChild("VFX")
+        local inst=folder and folder:FindFirstChild("LaserEyes")
+        if not inst or (inst.IsA and not inst:IsA("ModuleScript")) then return nil end
+        if self.laserVFXLoading then return nil end
+        self.laserVFXLoading=true
+        task.spawn(function()
+            local ok,value=pcall(require,inst)
+            self.laserVFXLoading=false
+            if ok and type(value)=="table" and self.running then
+                self.laserVFXCache={Instance=inst,Value=value}
+            end
+        end)
+        return nil
+    end
+
+    local function laserSilentAttr(model,name)
+        if not model or type(model.GetAttribute)~="function" then return nil end
+        local ok,value=pcall(model.GetAttribute,model,name)
+        if ok then return value end
+        return nil
+    end
+
+    local function laserSilentHolding(char)
+        return laserSilentAttr(char,"NeckGrab")==true or laserSilentAttr(char,"NeckGrabLocal")==true
+    end
+
+    local function laserSilentPartOK(part,model)
+        if not part or part.Parent~=model then return false end
+        local okPos,pos=pcall(function() return part.Position end)
+        if not okPos or not lsVec(pos) then return false end
+        local okT,tr=pcall(function() return part.Transparency end)
+        if okT and type(tr)=="number" and tr>=0.95 then return false end
+        if laserSilentAttr(part,"LimbRemoved")==true then return false end
+        return true
+    end
+
+    function R:laserSilentPickPart(model,origin,maxRange,nativeCast,myChar)
+        for _,group in ipairs(LASER_SILENT_GROUPS) do
+            for _,partName in ipairs(group.names) do
+                local part=model:FindFirstChild(partName)
+                if laserSilentPartOK(part,model) then
+                    local delta=part.Position-origin
+                    local dist=delta.Magnitude
+                    if dist>0.5 and dist<=maxRange then
+                        local ok,hit=pcall(nativeCast,myChar,origin,delta.Unit,maxRange)
+                        if ok and type(hit)=="table" and hit.Body==model and hit.Instance==part and lsVec(hit.Position) then
+                            return part,group.label,dist
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    function R:syncLaserSilentHooks()
+        local vfx=resolveLaserSilentVFX(self)
+        if not vfx or type(vfx.Cast)~="function" or table.isfrozen(vfx) then return false end
+        if self.laserSilentCastFn==nil then
+            local RRef=self
+            self.laserSilentCastFn=function(rig,origin,dir,maxDist,...)
+                local native=RRef.laserSilentNativeCast
+                local lockPart=RRef.laserSilentLockPart
+                if native==nil then return end
+                if lockPart and rig==RRef.laserSilentChar and origin and lsVec(origin)
+                    and RRef.settings.laserSilent and not RRef:blocked() then
+                    local okPos,partPos=pcall(function() return lockPart.Position end)
+                    if okPos and lsVec(partPos) then
+                        local d=partPos-origin
+                        if d.Magnitude>0.05 then
+                            return native(rig,origin,d.Unit,maxDist)
+                        end
+                    end
+                end
+                return native(rig,origin,dir,maxDist,...)
+            end
+        end
+        local groups=self.ledger.Groups
+        if groups and groups[LASER_SILENT_GROUP] then
+            if self.laserSilentVFX==vfx and self.laserSilentNativeCast and vfx.Cast==self.laserSilentCastFn
+                and self.ledger:owned(LASER_SILENT_GROUP) then
+                return true
+            end
+            if not self.ledger:owned(LASER_SILENT_GROUP) and self.laserSilentVFX==vfx then
+                self:issue(LASER_SILENT_GROUP,"激光眼 Cast 接口所有权改变，暂不覆盖")
+                return false
+            end
+            self.ledger:restore(LASER_SILENT_GROUP)
+        end
+        self.laserSilentVFX=vfx
+        self.laserSilentNativeCast=vfx.Cast
+        local ok,err=pcall(self.patch,self,LASER_SILENT_GROUP,vfx,"Cast",self.laserSilentCastFn)
+        if not ok then
+            self.ledger:restore(LASER_SILENT_GROUP)
+            self.laserSilentNativeCast=nil;self.laserSilentVFX=nil
+            self:issue(LASER_SILENT_GROUP,tostring(err))
+            return false
+        end
+        return true
+    end
+
+    function R:stopLaserSilent()
+        self.laserSilentLockPart=nil;self.laserSilentLockModel=nil
+        self.laserSilentLockLabel=nil;self.laserSilentLockName=nil
+        if self.ledger.Groups[LASER_SILENT_GROUP] then self.ledger:restore(LASER_SILENT_GROUP) end
+        self.laserSilentNativeCast=nil;self.laserSilentVFX=nil
+    end
+
+    function R:updateLaserSilent()
+        local st=self.settings
+        if st.laserSilent~=true then
+            if self.ledger.Groups[LASER_SILENT_GROUP] or self.laserSilentLockPart then self:stopLaserSilent() end
+            self.laserSilentStatusText="激光眼静默自瞄未开启"
+            return
+        end
+        if self:blocked() or self.unloading then
+            self.laserSilentLockPart=nil
+            if self.ledger.Groups[LASER_SILENT_GROUP] then self:stopLaserSilent() end
+            self.laserSilentStatusText="激光眼静默自瞄 · 菜单打开或窗口未聚焦，已暂停生效"
+            return
+        end
+        self:syncLaserSilentHooks()
+        local nativeCast=self.laserSilentNativeCast
+        if not nativeCast then
+            self.laserSilentLockPart=nil
+            self.laserSilentStatusText="激光眼静默自瞄 · 等待激光眼模块加载"
+            return
+        end
+        local myChar,_,myRoot=self:body()
+        if not myChar or not myRoot then
+            self.laserSilentLockPart=nil
+            self.laserSilentStatusText="激光眼静默自瞄 · 角色未就绪"
+            return
+        end
+        self.laserSilentChar=myChar
+        if laserSilentHolding(myChar) then
+            self.laserSilentLockPart=nil
+            self.laserSilentStatusText="激光眼静默自瞄 · 锁喉中保持原生处决"
+            return
+        end
+        local head=myChar:FindFirstChild("Head")
+        if not head or not lsVec(head.Position) then
+            self.laserSilentLockPart=nil
+            self.laserSilentStatusText="激光眼静默自瞄 · 找不到头部起点"
+            return
+        end
+        local origin=head.Position
+        local rules=self:module("LaserRules")
+        if rules and type(rules.Origin)=="function" then
+            local ok,o=pcall(rules.Origin,head)
+            if ok and lsVec(o) then origin=o end
+        end
+        local maxRange=tonumber(st.laserSilentRange) or 220
+        local maxFov=tonumber(st.laserSilentFov) or 350
+        local targetMode=st.laserSilentTargets or "玩家与NPC"
+        local camera=S.Workspace.CurrentCamera
+        if not camera then
+            self.laserSilentLockPart=nil
+            self.laserSilentStatusText="激光眼静默自瞄 · 等待相机"
+            return
+        end
+        local mouse=S.Input:GetMouseLocation()-S.Gui:GetGuiInset()
+        local candidates={}
+        for _,entry in ipairs(self.actors or {}) do
+            local model=entry.Model
+            local hum=entry.Humanoid
+            local rootPart=entry.Root
+            local npc=entry.NPC==true
+            local typeAllowed=(targetMode=="仅玩家" and not npc) or (targetMode=="仅NPC" and npc) or (targetMode~="仅玩家" and targetMode~="仅NPC")
+            if typeAllowed and model and model.Parent and rootPart and hum and hum.Health>0 and not entry.Friendly
+                and laserSilentAttr(model,"Dead")~=true then
+                local pos=(model:FindFirstChild("Head") and model:FindFirstChild("Head").Position) or rootPart.Position
+                local d=(pos-myRoot.Position).Magnitude
+                if d<=maxRange then
+                    local ok,pixel,onScreen=pcall(function() return camera:WorldToViewportPoint(pos) end)
+                    if ok and onScreen and lsVec(pixel) and pixel.Z>0 then
+                        local pixels=(Vector2.new(pixel.X,pixel.Y)-mouse).Magnitude
+                        if pixels<=maxFov then
+                            candidates[#candidates+1]={Model=model,Pixels=pixels,Dist=d,Name=tostring(model.Name or "目标")}
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(candidates,function(a,b)
+            if a.Pixels==b.Pixels then return a.Dist<b.Dist end
+            return a.Pixels<b.Pixels
+        end)
+        local limit=math.min(#candidates,8)
+        for i=1,limit do
+            local cand=candidates[i]
+            local part,label,dist=self:laserSilentPickPart(cand.Model,origin,maxRange,nativeCast,myChar)
+            if part then
+                self.laserSilentLockPart=part
+                self.laserSilentLockModel=cand.Model
+                self.laserSilentLockName=cand.Name
+                self.laserSilentLockLabel=label
+                self.laserSilentStatusText="锁定 "..cand.Name.." · "..label.."（"..math.floor(dist+0.5).."格） · 按住左键发射激光眼"
+                return
+            end
+        end
+        self.laserSilentLockPart=nil;self.laserSilentLockModel=nil
+        self.laserSilentStatusText="激光眼静默自瞄已开启 · 准星附近暂无可直射部位"
+    end
+
+    R:every("combat/laserSilent",0.025,function()
+        pcall(R.restoreEntryIdentity,R)
+        local ok=pcall(R.updateLaserSilent,R)
+        if not ok then R:stopLaserSilent() end
+    end,{"laserSilent"})
+
     local priorHowitzerSetting=R.onSetting
     R.onSetting=function(self,name,value)
         if priorHowitzerSetting then priorHowitzerSetting(self,name,value) end
@@ -11292,6 +11530,19 @@ return function(R)
                 self:stopPayloadCorridor()
             else
                 self.payloadStatusText="Payload 预览就绪 · 按住 Payload 键蓄力时显示 3D 蓝色走廊"
+            end
+        end
+    end
+    local priorLaserSilentSetting=R.onSetting
+    R.onSetting=function(self,name,value)
+        if priorLaserSilentSetting then priorLaserSilentSetting(self,name,value) end
+        if name=="laserSilent" then
+            if not value then
+                self:stopLaserSilent()
+                self.laserSilentStatusText="激光眼静默自瞄未开启"
+            else
+                self.laserSilentStatusText="激光眼静默自瞄已开启 · 装备激光眼按住左键发射"
+                pcall(self.updateLaserSilent,self)
             end
         end
     end
@@ -17816,6 +18067,11 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"ragebotVisibleFirst","优先攻击无遮挡目标")
     toggle(left,"ragebotLaunchers","允许发射器自动开火")
     toggle(left,"ragebotStream","允许喷火器持续开火")
+    left=tabs["瞄准"]:AddLeftGroupbox("激光眼静默自瞄")
+    toggle(left,"laserSilent","激光眼静默自瞄")
+    dropdown(left,"laserSilentTargets","目标类型",{"玩家与NPC","仅玩家","仅NPC"})
+    slider(left,"laserSilentRange","索敌最大距离（格）",30,600,0)
+    slider(left,"laserSilentFov","准星索敌范围（像素）",60,1200,0)
     right=tabs["瞄准"]:AddRightGroupbox("8 · 伸枪 / 只露枪")
     toggle(right,"muzzleExtend","枪管延伸（沿准星前推枪口）")
     slider(right,"muzzleExtendDist","枪管前伸距离",0,8,1)
@@ -17872,6 +18128,12 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(right,"tkThrow","抓取后自动释放投掷")
     toggle(right,"laser","激光眼跟随锁定")
     toggle(right,"laserFire","锁定后自动使用激光眼")
+    local laserSilentLabel=right:AddLabel("激光眼静默自瞄：未开启",true)
+    local lastLaserSilentText=laserSilentLabel.Text or ""
+    R:every("UI/laserSilent",0.2,function()
+        local text="激光眼静默自瞄："..tostring(R.laserSilentStatusText or "未开启")
+        if text~=lastLaserSilentText then lastLaserSilentText=text;pcall(function() laserSilentLabel:SetText(text) end) end
+    end)
     right:AddLabel("能力按当前已装备物品识别；念力投掷优先跟随敌人锁定点。",true)
     right=tabs["移动与能力"]:AddRightGroupbox("12 · 能力自动释放")
     toggle(right,"autoPowers","自动蓄力 / 释放攻击能力")
@@ -18212,13 +18474,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.25-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.26-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,laserSilent=false,laserSilentRange=220,laserSilentFov=350,laserSilentTargets="玩家与NPC",vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
@@ -18439,8 +18701,8 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     -- a capability error (e.g. the container became read-only after creation).
     -- Rebuilds visual caches against the next writable container instead of
     -- turning the user's feature toggle off.
-    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
-    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
+    R.values=type(R.values)=="table" and R.values or {};R.values.silentMode={"改准星","改子弹"};R.values.bulletTeleportMode={"枪口贴近","改包传送"};R.values.orientationMode={"玩家本地视角","自己生物(玩家/NPC)"};R.values.gearProtectRangeMode={"靠近 NPC/仓库才发","尝试远程请求"};R.values.laserSilentTargets={"玩家与NPC","仅玩家","仅NPC"};R.values.animationPriority={"Action4","Action3","Action2","Action","Movement","Idle","Core"};R.values.howitzerMode={"准星最近","距离最近"}
+    R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","tk","laser","laserSilent","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
         "autoThrow","autoCombo","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
@@ -18450,13 +18712,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
         if self.settings.vehicleRideHeight then self.settings.vehicleRideHeight=0 end
         if not keepReset and self.cancelReset then self:cancelReset() end
         self.pause=false
-        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor"}) do
+        for _,method in ipairs({"releaseInputs","stopBulletRay","stopNavigation","stopMotion","stopWaterDrive","stopNoFallOff","clearMinigames","endPrompt","stopAdvanced","stopSupport","stopMinigames","stopAllAnimations","stopOrientation","stopFpsBoost","stopGearProtection","stopShopTool","restoreSilentBulletHooks","restoreTeleportHooks","restoreCloseDirHooks","stopHowitzerGrab","stopPayloadCorridor","stopLaserSilent"}) do
             if self[method] then
                 local ok,message=pcall(self[method],self)
                 if not ok then self:issue("stop/"..method,message) end
             end
         end
-        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","noFallOff","howitzerGrab","howitzerAim"}) do self.ledger:restore(group) end
+        for _,group in ipairs({"aim","gun","vehicle","motion","mini","adv","teleport","muzzle","closeDir","ray","silentBullet","quickSwitch","wheelHeight","waterDrive","noFallOff","howitzerGrab","howitzerAim","laserSilent"}) do self.ledger:restore(group) end
         if self.resetNetworkSendChain then pcall(self.resetNetworkSendChain,self) end
         self.muzzleShift=nil;self.closeDirShot=nil;self.closeDirCount=0;self.status.Muzzle=nil;self.status.BulletTeleport=nil
         self.pendingControls={};for _,name in ipairs(keys) do self.pendingControls[name]=false end
