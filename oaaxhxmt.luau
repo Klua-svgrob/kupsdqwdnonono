@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.32-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.33-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -14903,7 +14903,7 @@ return function(R)
         local collectPrefix=""
         local function validChain()
             if not self.running or st.insChainToken~=chainToken then return false end
-            if not manual and not self.settings.gearProtect then return false end
+            if not manual and not (self.settings.gearProtect or self.settings.gearProtectInsure or self.settings.gearProtectCollect) then return false end
             return true
         end
         local function finishChain(text,delay,notifyUser)
@@ -15412,7 +15412,10 @@ return function(R)
             end
         end
 
-        if not self.settings.gearProtect then
+        -- v1.17.33: native insurance (auto cover / auto collect) runs standalone even when the master switch is off.
+        local masterOn=self.settings.gearProtect==true
+        local insureOn=(self.settings.gearProtectInsure==true or self.settings.gearProtectCollect==true)
+        if not masterOn and not insureOn then
             self:stopGearProtection(true)
             if not st.travel and not st.insChainActive and not st.vaultChainActive and not st.netBusy then
                 if st.eventText and now<st.eventUntil then
@@ -15426,6 +15429,7 @@ return function(R)
         st.active=true
         local character,humanoid,root,alive=self:gearProtectRootState()
         if character~=st.lastChar then
+            local hadKnownChar=st.lastChar~=nil
             st.lastChar=character
             st.spawnAt=now
             st.wasAlive=false
@@ -15435,7 +15439,8 @@ return function(R)
             st.wearNextAt=0
             st.equipUserOverride=false
             st.lastObservedEq=nil
-            st.cancelSeq=st.cancelSeq+1
+            -- v1.17.33: first observation of a fresh state must not invalidate an in-flight manual request; only a real character swap (respawn) cancels.
+            if hadKnownChar then st.cancelSeq=st.cancelSeq+1 end
         end
 
         local inv=self:module("Inventory")
@@ -15514,7 +15519,7 @@ return function(R)
                 self:gearProtectRunInsurance(false)
             end
 
-            if self.settings.gearProtectPickup and next(st.missing)~=nil then
+            if masterOn and self.settings.gearProtectPickup and next(st.missing)~=nil then
                 if not st.netBusy and now>=(st.nextPickupAt or 0) then
                     local info=self:gearProtectGroundMissingInfo(root.Position,10)
                     st.groundInfo=info
@@ -15532,7 +15537,7 @@ return function(R)
                 end
             end
 
-            if self.settings.gearProtectReequip and st.hadDeath and st.recoverWorn and inv and inv.Wear and type(inv.Wear.Fire)=="function" and (now-st.spawnAt)>=2.0 and now>=(st.wearNextAt or 0) and not st.localBusy.wear then
+            if masterOn and self.settings.gearProtectReequip and st.hadDeath and st.recoverWorn and inv and inv.Wear and type(inv.Wear.Fire)=="function" and (now-st.spawnAt)>=2.0 and now>=(st.wearNextAt or 0) and not st.localBusy.wear then
                 for _,kind in ipairs({"Vest","Helmet","Bag"}) do
                     local targetId=st.recoverWorn[kind]
                     if type(targetId)=="string" and targetId~="" and gpAttr(character,kind)~=targetId and table.find(nonEmpty,targetId) and (st.wearAttempts[kind] or 0)<4 then
@@ -15550,7 +15555,7 @@ return function(R)
                     end
                 end
             end
-            if self.settings.gearProtectReequip and st.hadDeath and type(st.recoverEquipped)=="string" and st.recoverEquipped~="" and not st.equipUserOverride and (now-st.spawnAt)>=2.5 and st.equipAttempts<4 and now>=(st.equipNextAt or 0) and inv and type(inv.ToggleEquip)=="function" and not st.localBusy.equip then
+            if masterOn and self.settings.gearProtectReequip and st.hadDeath and type(st.recoverEquipped)=="string" and st.recoverEquipped~="" and not st.equipUserOverride and (now-st.spawnAt)>=2.5 and st.equipAttempts<4 and now>=(st.equipNextAt or 0) and inv and type(inv.ToggleEquip)=="function" and not st.localBusy.equip then
                 if eqNow~=st.recoverEquipped then
                     local slotIdx=nil
                     for i,v in ipairs(rawSlots) do if v==st.recoverEquipped then slotIdx=i;break end end
@@ -15575,7 +15580,7 @@ return function(R)
                 end
             end
 
-            if self.settings.gearProtectVaultAuto and now>=(st.vaultNextAt or 0) and not st.vaultChainActive and not st.netBusy then
+            if masterOn and self.settings.gearProtectVaultAuto and now>=(st.vaultNextAt or 0) and not st.vaultChainActive and not st.netBusy then
                 self:gearProtectRunVault("store",false)
             end
 
@@ -15587,10 +15592,10 @@ return function(R)
                 local claimsN=#cover.Claims
                 local missN=0
                 for _,n in pairs(st.missing) do if type(n)=="number" and n>0 then missN+=n end end
-                local text="保护中 · 身上已保 "..insuredN.." 件"
+                local text=masterOn and ("保护中 · 身上已保 "..insuredN.." 件") or ("自动投保中（独立模式）· 身上已保 "..insuredN.." 件")
                 if claimsN>0 then text=text.." · 待领理赔 "..claimsN.." 件" end
-                if missN>0 then text=text.." · 待找回掉落 "..missN.." 件" end
-                if claimsN==0 and insuredN==0 and missN==0 then text="保护中 · 正在监测背包与投保状态" end
+                if masterOn and missN>0 then text=text.." · 待找回掉落 "..missN.." 件" end
+                if claimsN==0 and insuredN==0 and missN==0 then text=masterOn and "保护中 · 正在监测背包与投保状态" or "自动投保中 · 靠近保险商人后自动投保/领理赔" end
                 self:gearProtectSetStatus(text)
             end
         else
@@ -15643,7 +15648,12 @@ return function(R)
     local priorGearSetting=R.onSetting
     R.onSetting=function(self,name,value)
         if priorGearSetting then priorGearSetting(self,name,value) end
-        if name=="gearProtect" and not value then self:stopGearProtection(false) end
+        if name=="gearProtect" and not value then
+            if not (self.settings.gearProtectInsure or self.settings.gearProtectCollect) then self:stopGearProtection(false) end
+        elseif (name=="gearProtectInsure" or name=="gearProtectCollect") and value then
+            local st=self.gearProtectData
+            if st then st.nextInsureCheckAt=0; st.insureCooldownUntil=0; st.backoff.insure=0; st.backoff.collect=0 end
+        end
     end
     R:every("automation/gearProtect",0.25,function()
         R:gearProtectTick()
@@ -19073,8 +19083,8 @@ return function(R, MakeLibrary, InstallStatus)
     left:AddLabel("规则说明：死亡掉落由服务器判定，本地改属性挡不住服务器掉装。本功能叠加游戏原生 4 层机制尽量保住：①原生保险投保（Platinum 档死亡直接留身上；低档死后进理赔区自动领回）②自家房产仓库（存进去绝不掉，人在仓库旁才生效）③死亡前快照 + 地上掉落自动拾回 ④重生后自动重穿甲/头/包、拿回原枪（你手动切枪后立即停手不抢控制）。",true)
     left:AddLabel("服务端硬性限制：Mythic 神话装备（如 Supe Slayer）禁止投保且不可存仓库；Session/职业/初始/套装物品不可投保；保额上限分档位 Basic $4000 / Silver $10000 / Gold $25000 / Platinum $40000，理赔格上限 20；保费约为估值 20% 扣现金/银行余额；战斗中（CombatTag）禁止投保与领理赔；掉在地上被他人先捡走的装备无法追回。手动按钮均支持总开关关闭时单独使用。",true)
     right=tabs["自动化"]:AddRightGroupbox("装备保护（防死亡掉落）")
-    toggle(right,"gearProtect","装备保护（死亡保装备）")
-    toggle(right,"gearProtectInsure","自动投保可保装备（原生保险）")
+    toggle(right,"gearProtect","装备保护（总开关：死亡保装备/拾回/重穿/仓库）")
+    toggle(right,"gearProtectInsure","自动投保（独立生效 · 自动投保可保装备并领理赔）")
     slider(right,"gearProtectBudget","单次投保预算上限（$）",0,100000,0)
     dropdown(right,"gearProtectRangeMode","保险/仓库请求范围",{"靠近 NPC/仓库才发","尝试远程请求"})
     toggle(right,"gearProtectCollect","自动领取保险理赔装备")
@@ -19227,7 +19237,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.32-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.33-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
@@ -19458,7 +19468,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     R.stopKeys={"aim","silent","autoCombat","trigger","autoWall","weaponMods","fullAuto","bulletTeleport","muzzleExtend","muzzlePeek","bulletRay","ragebot","quickSwitch","spinSlamLock","speed","jump","bhop","clipEscape","emergencyEscape","tk","laser","laserSilent","vehicle","farm","robbery","tasks","loot","pocket","lockpick","manager","infiniteStamina","quickInteract","autoNavigate","autoCut",
         "autoRaid","autoSerumBox","autoPowerBox","autoAirdrop","autoBank","autoDoor","autoCuff","autoEscape","autoMugging","autoExit",
         "lootPriority","autoSafes","lockpickPerfect","pocketPerfect","testFlags","skillNoCooldown","autoPowers","autoCloak","autoTrain","autoSilk","teleportAim","skillSilentAim","flightUseGear",
-        "autoThrow","autoCombo","killAura","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
+        "autoThrow","autoCombo","killAura","infiniteAmmo","smartTarget","zeroGunSway","autoVehicle","autoDrive","driftAssist","threatPanel","fpsBoost","animationPlay","animationPause","fixedAnimation","orientation","gearProtect","gearProtectInsure","gearProtectCollect","wheelHeight","waterDrive","noFallOff","shopToolStash","shopToolSupply","howitzerGrab","payloadCorridor"}
     function R:Stop(keepReset)
         local keys=self.stopKeys
         for _,name in ipairs(keys) do self.settings[name]=false end
