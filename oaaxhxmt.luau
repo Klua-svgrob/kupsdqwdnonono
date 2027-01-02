@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.26-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.27-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -11458,7 +11458,7 @@ return function(R)
             if ok and lsVec(o) then origin=o end
         end
         local maxRange=tonumber(st.laserSilentRange) or 220
-        local maxFov=tonumber(st.laserSilentFov) or 350
+        local maxFov=tonumber(st.fov) or 160
         local targetMode=st.laserSilentTargets or "玩家与NPC"
         local camera=S.Workspace.CurrentCamera
         if not camera then
@@ -18071,7 +18071,6 @@ return function(R, MakeLibrary, InstallStatus)
     toggle(left,"laserSilent","激光眼静默自瞄")
     dropdown(left,"laserSilentTargets","目标类型",{"玩家与NPC","仅玩家","仅NPC"})
     slider(left,"laserSilentRange","索敌最大距离（格）",30,600,0)
-    slider(left,"laserSilentFov","准星索敌范围（像素）",60,1200,0)
     right=tabs["瞄准"]:AddRightGroupbox("8 · 伸枪 / 只露枪")
     toggle(right,"muzzleExtend","枪管延伸（沿准星前推枪口）")
     slider(right,"muzzleExtendDist","枪管前伸距离",0,8,1)
@@ -18474,13 +18473,13 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.26-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.27-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
             teamCheck=true,wallCheck=true,autoWall=false,prediction=true,bulletTeleport=false,bulletTeleportMode="枪口贴近",bulletTeleportCloseDist=2,bulletTeleportReach=80,muzzleExtend=false,muzzleExtendDist=2,muzzlePeek=false,muzzlePeekDist=2.5,bulletRay=false,showFov=true,ragebot=false,ragebotPlayers=true,ragebotNPCs=false,ragebotWall=true,ragebotVisibleFirst=true,ragebotLaunchers=false,ragebotStream=false,ragebotRange=700,weaponMods=false,fullAuto=false,rateScale=1,reloadScale=1,recoilScale=1,spreadScale=1,
             wallPreview=false,minDamage=1,speed=false,walkSpeed=32,jump=false,jumpPower=65,bhop=false,
-            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,laserSilent=false,laserSilentRange=220,laserSilentFov=350,laserSilentTargets="玩家与NPC",vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
+            tk=false,tkAutoGrab=false,tkThrow=false,tkMode="物体优先",laser=false,laserFire=false,laserSilent=false,laserSilentRange=220,laserSilentTargets="玩家与NPC",vehicle=false,vehicleScale=1.5,vehicleBrake=1.3,vehicleRideHeight=0,wheelHeight=false,waterDrive=false,noFallOff=false,wheelHeight1=0,wheelHeight2=0,wheelHeight3=0,wheelHeight4=0,wheelHeight5=0,wheelHeight6=0,wheelHeight7=0,wheelHeight8=0,wheelHeight9=0,wheelHeight10=0,wheelHeight11=0,wheelHeight12=0,wheelHeight13=0,wheelHeight14=0,wheelHeight15=0,wheelHeight16=0,
             farm=false,farmDistance=35,robbery=false,tasks=false,loot=false,pocket=false,lockpick=false,autoNavigate=false,navMoveMode="原生 Humanoid:Move",
             farmRange=400,interactRange=180,lowHealth=20,autoEquip=false,farmWeapon="",taskId="",taskPreset="不指定",manager=false,routeMode="任务 → 抢劫 → 搜刮 → NPC",routeLoop=true,
             infiniteStamina=false,quickInteract=false,quickHold=0.05,quickSwitch=false,spinSlamLock=false,spinSlamLockRange=120,gearProtect=false,gearProtectInsure=true,gearProtectBudget=20000,gearProtectCollect=true,gearProtectReequip=true,gearProtectPickup=true,gearProtectVaultAuto=false,gearProtectRangeMode="靠近 NPC/仓库才发",howitzerGrab=false,howitzerMode="准星最近",howitzerRange=45,payloadCorridor=false,
