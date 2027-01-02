@@ -1,4 +1,4 @@
--- Place 83200528182906 · Zenth UI (Aether slim) 1.17.30-zenth · RightShift / F8 stop / End unload
+-- Place 83200528182906 · Zenth UI (Aether slim) 1.17.31-zenth · RightShift / F8 stop / End unload
 --!nolint
 -- Maintained sources: Place_83200528182906-analysis/practical/README.md
 -- Zenth UI: https://github.com/ZenthHub/zenth-ui (vendor-zenth/library_slim.lua, sha256 in vendor-zenth/SOURCE.json)
@@ -13131,65 +13131,86 @@ return function(R)
         end
         return out
     end
+    local function clipIsBasePart(v)
+        if not v then return false end
+        local ok,res=pcall(function() return v:IsA("BasePart") end)
+        if ok and res==true then return true end
+        local cls=nil
+        pcall(function() cls=v.ClassName end)
+        return cls=="Part" or cls=="MeshPart" or cls=="WedgePart" or cls=="CornerWedgePart" or cls=="TrussPart"
+    end
     local function soleBottomY(part)
+        if not clipIsBasePart(part) then return nil end
         local okPos,pos=pcall(function() return part.Position end)
-        if not okPos or not pos then return nil end
+        if not okPos or not pos or pos.Y==nil then return nil end
         local okSize,sz=pcall(function() return part.Size end)
-        local fallbackY=pos.Y-((okSize and sz and tonumber(sz.Y)) and (sz.Y/2) or 0.15)
+        local sizeOk=okSize and sz~=nil and type(sz.X)=="number" and type(sz.Y)=="number" and type(sz.Z)=="number"
+        if not sizeOk then return pos.Y-0.15 end
+        local fallbackY=pos.Y-(sz.Y/2)
         local okCF,cf=pcall(function() return part.CFrame end)
-        if okCF and cf and cf.UpVector and sz then
-            local hy=(math.abs(cf.RightVector.Y)*sz.X+math.abs(cf.UpVector.Y)*sz.Y+math.abs(cf.LookVector.Y)*sz.Z)/2
-            return pos.Y-hy
+        local okVec,cfPos,rv,uv,lv=pcall(function() return cf.Position,cf.RightVector,cf.UpVector,cf.LookVector end)
+        if okCF and okVec and cfPos and rv and uv and lv and rv.Y~=nil and uv.Y~=nil and lv.Y~=nil then
+            local hy=(math.abs(rv.Y)*sz.X+math.abs(uv.Y)*sz.Y+math.abs(lv.Y)*sz.Z)/2
+            return cfPos.Y-hy
         end
         return fallbackY
     end
-    local function collectNamedSoles(node,extraOnly,out)
-        for _,child in ipairs(clipChildren(node)) do
+    local function clipUnderExtra(node)
+        local cur=node
+        for _=1,6 do
+            if not cur then break end
             local cls=nil
-            pcall(function() cls=child.ClassName end)
-            if cls=="Tool" or cls=="Accessory" then
-                -- skip held tools / accessories
-            else
-                local name=tostring(child.Name or "")
-                local okP,pos=pcall(function() return child.Position end)
-                if okP and pos and (child.CanCollide~=nil or cls=="Part" or cls=="MeshPart") then
-                    if name:find("Foot",1,true) then out[#out+1]=soleBottomY(child) end
-                end
-                collectNamedSoles(child,false,out)
-            end
+            pcall(function() cls=cur.ClassName end)
+            if cls=="Tool" or cls=="Accessory" then return true end
+            local okP,p=pcall(function() return cur.Parent end)
+            if not okP then break end
+            cur=p
         end
+        return false
     end
     local function clipSoleY(character,rootPos)
-        local suit=nil
-        pcall(function() suit=character:FindFirstChild("Suit") end)
-        if suit then
-            local vals={}
-            collectNamedSoles(suit,false,vals)
-            local minY=nil
-            for _,y in ipairs(vals) do if y and (not minY or y<minY) then minY=y end end
-            if minY then return minY end
+        -- Priority 1: exact foot parts named LeftFoot/RightFoot anywhere under the character (covers Suit inside SealsFitting).
+        local footMin=nil
+        local function scanFeet(node)
+            for _,child in ipairs(clipChildren(node)) do
+                local cls=nil
+                pcall(function() cls=child.ClassName end)
+                if cls=="Tool" or cls=="Accessory" then
+                    -- skip tools/accessories entirely
+                else
+                    if clipIsBasePart(child) then
+                        local name=tostring(child.Name or "")
+                        if name=="LeftFoot" or name=="RightFoot" then
+                            local y=soleBottomY(child)
+                            if y and (not footMin or y<footMin) then footMin=y end
+                        end
+                    end
+                    scanFeet(child)
+                end
+            end
         end
-        local rootName={HumanoidRootPart=true,CollisionPart=true}
+        scanFeet(character)
+        if footMin then return footMin end
+
+        -- Priority 2: lowest BasePart bottom excluding root/collision helper parts.
+        local bodyMin=nil
+        local excludeName={HumanoidRootPart=true,CollisionPart=true}
         local function scanBody(node)
-            local minY=nil
             for _,child in ipairs(clipChildren(node)) do
                 local cls=nil
                 pcall(function() cls=child.ClassName end)
                 if cls=="Tool" or cls=="Accessory" then
                     -- skip
                 else
-                    local name=tostring(child.Name or "")
-                    if name:find("Foot",1,true) and not rootName[name] then
+                    if clipIsBasePart(child) and not excludeName[tostring(child.Name)] then
                         local y=soleBottomY(child)
-                        if y and (not minY or y<minY) then minY=y end
+                        if y and (not bodyMin or y<bodyMin) then bodyMin=y end
                     end
-                    local sub=scanBody(child)
-                    if sub and (not minY or sub<minY) then minY=sub end
+                    scanBody(child)
                 end
             end
-            return minY
         end
-        local bodyMin=scanBody(character)
+        scanBody(character)
         if bodyMin then return bodyMin end
         return (rootPos and rootPos.Y or 0)-3.007
     end
@@ -18812,7 +18833,7 @@ return function(Core, NewScheduler, MakeLibrary, InstallCombat, InstallWorld, In
     local Players = game:GetService("Players")
     while (not game:IsLoaded() or not Players.LocalPlayer) and os.clock()<deadline do task.wait(0.1) end
     if not game:IsLoaded() or not Players.LocalPlayer then warn("[832 Zenth] 等待加载超时"); return end
-    local R: {[string]: any} = {running=true,version="1.17.30-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
+    local R: {[string]: any} = {running=true,version="1.17.31-zenth",focused=true,connections={},nativeTasks={},modules={},requests={},issues={},status={},uiContext=uiContext,MakeMeleeSweep=MakeMeleeSweep,
         controls={},loops={},lastWarning={},ledger=Core.makeLedger(),Core=Core,settings={
             esp=false,espPlayers=true,espNPCs=true,espLoot=true,espVehicles=true,espTasks=true,espAirdrops=true,espPowerBoxes=true,espRange=1400,
             aim=false,silent=false,silentMode="改准星",autoCombat=false,trigger=false,autoScope=false,aimHeld=true,aimPart="头部",fov=160,range=700,smooth=12,
